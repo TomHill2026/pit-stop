@@ -2,7 +2,7 @@
   "testMode": false,
   "timerReset": 1,
   "_timerLeft": "One-off top-up: the next time the app opens, today has at least this many minutes left. Change id to use it again.",
-  "timerLeft": { "id": 1, "minutes": 10 },
+  "timerLeft": { "id": 2, "minutes": 60 },
   "endless": true,
   "autoplay": true,
   "youtubeAccount": true,
