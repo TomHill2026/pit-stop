@@ -17,7 +17,7 @@ Node lives at `~/.local/node/bin/node` on this laptop. Add it to your PATH or us
 | --- | --- |
 | `sources.json` | The source library. Edit this to add or remove feeds. |
 | `scripts/fetch.mjs` | Fetcher. Failed feeds are logged to `fetch.log` and keep their last good items. |
-| `public/config.json` | Daily allowance (45 min), default category mix, and `endless` (true = keep scrolling, cards arrive in batches of `deckSize`; false = a fixed deck of `deckSize` cards a day). Deliberately not editable in the app. `"testMode": true` turns off the lock and adds a refresh button; set it to `false` before real use. |
+| `public/config.json` | Daily allowance (45 min), default category mix, and `endless` (true = keep scrolling, cards arrive in batches of `deckSize`; false = a fixed deck of `deckSize` cards a day). Deliberately not editable in the app. `"testMode": true` adds a daily-limit slider and a "Reset timer" button in Settings; it is `false` now, so the limit is `allowanceMinutes` (180) and can only be changed here. |
 | `public/feed.json` | Fetcher output. The app reads only this. |
 | `public/` | The whole app. Deploy this folder as static files. |
 
@@ -112,9 +112,9 @@ The slider under the time bar runs from "Wind down" to "Switch on". It scales ea
 
 The second slider blends two mixes: at "New you" you get the Daily mix from Settings; at "Old you" you get the category shares of your Instagram likes (`mixFromLikes` in `public/taste.json`); in between is a straight blend. It changes how much of each category you see, drawn from Pit Stop's own sources. It does not pull posts from Instagram. The slider only appears when `taste.json` exists, and the mood slider applies on top.
 
-## Autoplay
+## Autoplay and sound
 
-Videos start by themselves about half a second after a card settles on screen, and stop when you swipe away. They start muted; the speaker button on the video turns sound on, and that choice is remembered. Podcasts still need a tap. Set `"autoplay": false` in `public/config.json` to go back to tap-to-play.
+Videos start by themselves about half a second after a card settles on screen, and stop when you swipe away. Sound is off every time the app opens. Tap a video to turn sound on; it stays on for the rest of that visit, and another tap mutes it again. Press and hold a video to pause it until you let go. A web page cannot read the phone's silent switch or volume buttons, so those do not change anything. The in-card player has no scrubber; "YouTube ↗" opens the full player. Shorts fill the whole card with the caption over the bottom of the video. Podcasts still need a tap. Set `"autoplay": false` in `public/config.json` to go back to tap-to-play.
 
 ## Categories
 

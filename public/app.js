@@ -45,6 +45,7 @@ const follows = (id) => !state.unfollowed.includes(id);
 // In test mode the daily limit can be set in Settings (state.allowance); otherwise config.json decides.
 const allowanceMin = () => (cfg.testMode && state.allowance) || cfg.allowanceMinutes;
 const allowanceMs = () => allowanceMin() * 60000;
+const span = (min) => (min >= 120 && min % 60 === 0 ? `${min / 60} hours` : min > 90 ? `${Math.floor(min / 60)} h ${min % 60} min` : `${min} minutes`);
 
 // Interests: phrases saved on this device. A card matches when its title or excerpt contains every word of one.
 const interests = () => state.interests || (state.interests = []);
@@ -145,9 +146,9 @@ function buildDeck(seed, size = cfg.deckSize, reuse = false) {
       while (k < live.length - 1 && (r -= share[k]) > 0) k++;
       out.push(live[k].items.shift()); live[k].taken++;
     }
-    if (reuse && out.length < q.n) { // test mode: top a short category up with cards already shown
+    if (reuse && out.length < q.n) { // a category has run out of new cards: top it up with the ones seen longest ago
       const have = new Set(out.map((it) => it.id));
-      out.push(...shuffle(feed.items.filter((i) => catOf[i.sourceId] === q.id && follows(i.sourceId) && state.seen[i.id] && !have.has(i.id)), rand));
+      out.push(...shuffle(feed.items.filter((i) => catOf[i.sourceId] === q.id && follows(i.sourceId) && state.seen[i.id] && !have.has(i.id)), rand).sort((x, y) => String(state.seen[x.id]).localeCompare(String(state.seen[y.id]))));
     }
     lists[q.id] = out;
   }
@@ -188,7 +189,7 @@ function rebuildUnseen() {
   const total = cfg.endless ? kept.length + cfg.deckSize : (d.size ?? d.deck.length); // endless: just the next batch
   if (kept.length >= total) return;
   for (const it of d.deck.slice(kept.length)) delete state.seen[it.id];
-  const rest = buildDeck(`${d.date}:${kept.length}:${Math.round((state.mood ?? 0.5) * 20)}:${Math.round((state.blend ?? 1) * 20)}:${Math.round((state.fresh ?? 0.5) * 20)}`, total - kept.length, !!cfg.testMode);
+  const rest = buildDeck(`${d.date}:${kept.length}:${Math.round((state.mood ?? 0.5) * 20)}:${Math.round((state.blend ?? 1) * 20)}:${Math.round((state.fresh ?? 0.5) * 20)}`, total - kept.length, !!(cfg.endless || cfg.testMode));
   for (const it of rest) state.seen[it.id] = d.date;
   d.deck = [...kept, ...rest]; d.size = d.deck.length; d.exhausted = false;
   save(); renderFeed();
@@ -289,20 +290,30 @@ function videoMedia(it) {
   };
   const start = () => {
     document.querySelectorAll('.card').forEach((c) => c !== m.closest('.card') && stopMedia(c));
-    // Browsers only let a video start with sound after you have tapped the page; before that it starts muted.
-    const loud = !!state.sound && navigator.userActivation?.hasBeenActive !== false;
+    // Sound is off each time the app opens. A tap on any video turns it on for the rest of the visit (browsers also
+    // only allow sound once the page has been tapped). A web page cannot read the phone's silent switch or volume keys.
+    let on = soundOn && navigator.userActivation?.hasBeenActive !== false;
     const frame = h('iframe', {
-      src: `https://www.youtube-nocookie.com/embed/${it.videoId}?autoplay=1&playsinline=1&rel=0&enablejsapi=1&mute=${loud ? 0 : 1}`,
+      src: `https://www.youtube-nocookie.com/embed/${it.videoId}?autoplay=1&playsinline=1&rel=0&controls=0&enablejsapi=1&mute=${on ? 0 : 1}`,
       allow: 'autoplay; encrypted-media; picture-in-picture; fullscreen', allowfullscreen: true,
-      referrerpolicy: 'strict-origin-when-cross-origin', title: it.title,
+      referrerpolicy: 'strict-origin-when-cross-origin', title: it.title, tabindex: -1,
     });
-    let on = loud;
-    const snd = iconBtn('snd', on ? 'Mute' : 'Turn sound on', on ? ICON.vol : ICON.mute, () => {
-      on = !on; state.sound = on; save();
-      frame.contentWindow?.postMessage(JSON.stringify({ event: 'command', func: on ? 'unMute' : 'mute', args: [] }), '*');
-      snd.innerHTML = on ? ICON.vol : ICON.mute; snd.setAttribute('aria-label', on ? 'Mute' : 'Turn sound on');
-    });
-    m.replaceChildren(frame, snd);
+    const cmd = (func) => frame.contentWindow?.postMessage(JSON.stringify({ event: 'command', func, args: [] }), '*');
+    const badge = h('span', { class: 'snd', 'aria-hidden': 'true', html: on ? ICON.vol : ICON.mute });
+    const setSound = (v) => {
+      on = soundOn = v; cmd(on ? 'unMute' : 'mute');
+      badge.innerHTML = on ? ICON.vol : ICON.mute; tap.setAttribute('aria-label', on ? 'Mute video' : 'Turn sound on');
+      badge.classList.remove('flash'); void badge.offsetWidth; badge.classList.add('flash');
+    };
+    // The whole video is one button: tap toggles sound, press and hold pauses until you let go.
+    let holdTimer, held = false;
+    const release = () => { clearTimeout(holdTimer); if (held) { cmd('playVideo'); m.classList.remove('held'); } };
+    const tap = h('button', { class: 'tap', 'aria-label': on ? 'Mute video' : 'Turn sound on',
+      onpointerdown: () => { held = false; holdTimer = setTimeout(() => { held = true; cmd('pauseVideo'); m.classList.add('held'); }, 350); },
+      onpointerup: release, onpointercancel: release, onpointerleave: release,
+      onclick: () => { if (held) { held = false; return; } setSound(!on); },
+      oncontextmenu: (e) => e.preventDefault() });
+    m.replaceChildren(frame, tap, badge);
     m._restore = thumb;
   };
   m._start = start;
@@ -361,6 +372,7 @@ function endCard(n) {
 }
 
 // Autoplay, Instagram-style: a video starts once its card has settled on screen and stops when it leaves.
+let soundOn = false; // this visit only: starts muted every time the app opens
 let autoTimer, autoCard;
 const overlayOpen = (cardEl) => !$('#settings').hidden || !$('#story').hidden || (!$('#search').hidden && !cardEl.closest('#search'));
 function autoplaySoon(cardEl) {
@@ -387,7 +399,7 @@ function extendDeck() {
   const d = state.day;
   if (locked || d.exhausted) return;
   const start = d.deck.length;
-  const more = buildDeck(`${d.date}+${start}`, cfg.deckSize, !!cfg.testMode);
+  const more = buildDeck(`${d.date}+${start}`, cfg.deckSize, !!(cfg.endless || cfg.testMode));
   const feedEl = $('#feed');
   if (!more.length) {
     d.exhausted = true; save();
@@ -462,15 +474,16 @@ function paintBar() {
   bar.classList.toggle('talk', height > 150);
   bar.setAttribute('aria-valuenow', Math.round(p * 100));
   $('#bar-quote').textContent = NUDGES[Math.floor(used / 10000) % NUDGES.length];
-  const short = left > 60000 ? `${Math.ceil(left / 60000)} min left` : `${Math.ceil(left / 1000)} sec left`;
+  const mins = Math.ceil(left / 60000);
+  const short = left > 60000 ? (mins > 90 ? `${Math.floor(mins / 60)} h ${mins % 60} min left` : `${mins} min left`) : `${Math.ceil(left / 1000)} sec left`;
   $('#bar-count').textContent = short;
   $('#timeleft').textContent = short + (cfg.testMode ? '  ·  test mode' : '');
 }
 let limitText;
 function limitSlider() { // test mode only: tune the daily limit down bit by bit
-  const r = h('input', { type: 'range', min: 5, max: 90, step: 5, value: allowanceMin(), 'aria-label': 'Daily limit in minutes', style: 'width:100%;margin-top:14px' });
-  r.style.setProperty('--v', (allowanceMin() - 5) / 85 * 100 + '%');
-  r.oninput = () => { state.allowance = +r.value; limitText.textContent = `${r.value} minutes a day`; r.style.setProperty('--v', (r.value - 5) / 85 * 100 + '%'); paintBar(); };
+  const r = h('input', { type: 'range', min: 5, max: 240, step: 5, value: allowanceMin(), 'aria-label': 'Daily limit in minutes', style: 'width:100%;margin-top:14px' });
+  r.style.setProperty('--v', (allowanceMin() - 5) / 235 * 100 + '%');
+  r.oninput = () => { state.allowance = +r.value; limitText.textContent = `${span(+r.value)} a day`; r.style.setProperty('--v', (r.value - 5) / 235 * 100 + '%'); paintBar(); };
   r.onchange = () => { save(); if (state.day.usedMs >= allowanceMs()) { $('#settings').hidden = true; lock(); } };
   return r;
 }
@@ -493,7 +506,7 @@ function lock() {
   const left = h('b', {}, untilMidnight());
   const el = $('#lock');
   el.replaceChildren(h('div', { class: 'big' }, NUDGES[Math.floor(Math.random() * NUDGES.length)]),
-    h('p', { class: 'sub' }, `That's your ${allowanceMin()} minutes. The feed is closed until midnight. Back in `, left, '.'),
+    h('p', { class: 'sub' }, `That's your ${span(allowanceMin())}. The feed is closed until midnight. Back in `, left, '.'),
     cfg.testMode && h('button', { class: 'reset', onclick: resetTimer }, 'Reset timer (test mode)'));
   el._left = left; el.hidden = false;
 }
@@ -699,7 +712,7 @@ function renderSettings() {
     taste && h('button', { class: 'link-row', onclick: () => { el.hidden = true; renderStory(); } },
       h('span', {}, 'Your Instagram, distilled', h('small', {}, `${num(taste.likes)} likes and ${num(taste.saves)} saves, imported ${ago(taste.generatedAt)}`)), h('span', { class: 'chev' }, '›')),
     h('h3', {}, 'Limits'),
-    h('p', { class: 'limits' }, cfg.endless ? 'No card limit' : `${cfg.deckSize} cards a day`, h('br'), limitText = h('span', {}, `${allowanceMin()} minutes a day`)),
+    h('p', { class: 'limits' }, cfg.endless ? 'No card limit' : `${cfg.deckSize} cards a day`, h('br'), limitText = h('span', {}, `${span(allowanceMin())} a day`)),
     cfg.testMode && limitSlider(),
     cfg.testMode && h('p', { class: 'note', style: 'margin-top:10px;color:var(--accent)' }, 'Test mode is on: you can change the daily limit and reset the timer. Turn it off in config.json.'),
     cfg.testMode && h('button', { class: 'pill', style: 'margin-top:12px', onclick: () => { el.hidden = true; resetTimer(); } }, 'Reset timer'),

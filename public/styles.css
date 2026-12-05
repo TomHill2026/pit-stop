@@ -71,8 +71,24 @@ a { color: inherit; text-decoration: none; }
 .media img, .media iframe { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; border: 0; display: block; }
 .card--short .media { aspect-ratio: 9 / 16; width: auto; height: min(49dvh, 480px); align-self: center; max-width: 100%; }
 .card--podcast .media { aspect-ratio: 1; width: min(58%, 240px); }
-.snd { position: absolute; top: 10px; right: 10px; z-index: 2; width: 38px; height: 38px; color: #fff; background: rgba(0, 0, 0, 0.55); backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px); }
-.snd svg { width: 19px; height: 19px; }
+.tap { position: absolute; inset: 0; z-index: 2; width: 100%; height: 100%; background: transparent; touch-action: pan-y; -webkit-tap-highlight-color: transparent; -webkit-touch-callout: none; user-select: none; }
+.snd { position: absolute; top: 10px; right: 10px; z-index: 3; width: 34px; height: 34px; border-radius: 50%; display: grid; place-items: center; color: #fff; background: rgba(0, 0, 0, 0.55); backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px); pointer-events: none; }
+.snd svg { width: 18px; height: 18px; }
+@keyframes sndflash { 0% { transform: scale(1); } 30% { transform: scale(1.45); } 100% { transform: scale(1); } }
+.snd.flash { animation: sndflash 0.35s ease; }
+.media.held::after { content: 'Paused'; position: absolute; z-index: 3; left: 50%; top: 50%; transform: translate(-50%, -50%); padding: 8px 16px; border-radius: 18px; background: rgba(0, 0, 0, 0.6); color: #fff; font-size: 14px; font-weight: 600; pointer-events: none; }
+/* Shorts in the feed fill the whole card, with the caption laid over the bottom of the video. */
+#feed .card--short { padding: 0 0 calc(50px + env(safe-area-inset-bottom)); justify-content: flex-end; gap: 14px; }
+#feed .card--short .media { position: absolute; inset: 0; width: 100%; height: 100%; max-width: none; aspect-ratio: auto; border-radius: 0; background: #000; z-index: 0; }
+#feed .card--short::before, #feed .card--short::after { content: ''; position: absolute; left: 0; right: 0; z-index: 1; pointer-events: none; }
+#feed .card--short::before { top: 0; height: 170px; background: linear-gradient(rgba(0, 0, 0, 0.8), rgba(0, 0, 0, 0)); }
+#feed .card--short::after { bottom: 0; height: 52%; background: linear-gradient(rgba(0, 0, 0, 0), rgba(0, 0, 0, 0.55) 45%, rgba(0, 0, 0, 0.9)); }
+#feed .card--short > div:not(.media) { position: relative; z-index: 2; padding-inline: 20px; }
+#feed .card--short > .count { position: absolute; padding: 0; }
+#feed .card--short .meta { color: rgba(255, 255, 255, 0.75); }
+#feed .card--short h2 { text-shadow: 0 1px 12px rgba(0, 0, 0, 0.6); }
+#feed .card--short .snd { top: calc(env(safe-area-inset-top) + 132px); right: 16px; }
+#feed .card--short .play { z-index: 2; }
 .play {
   position: absolute; inset: 0; margin: auto; width: 68px; height: 68px; border-radius: 50%;
   background: rgba(0, 0, 0, 0.55); backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px);
@@ -240,3 +256,5 @@ html, body, #feed { overscroll-behavior-y: contain; } /* our own pull-to-refresh
 #pull.ready { color: var(--text); border-color: rgba(255, 255, 255, 0.35); }
 @keyframes spin { to { transform: rotate(360deg); } }
 #refresh-btn.spin svg { animation: spin 0.7s linear infinite; }
+/* Push YouTube's own title strip and logo off the top and bottom of the card; the video itself stays centred. */
+#feed .card--short .media iframe { top: -64px; height: calc(100% + 128px); }

@@ -1,10 +1,10 @@
 {
-  "testMode": true,
+  "testMode": false,
   "timerReset": 1,
   "endless": true,
   "autoplay": true,
   "deckSize": 30,
-  "allowanceMinutes": 45,
+  "allowanceMinutes": 180,
   "searchMinutes": 10,
   "mixVersion": 3,
   "_energy": "How stimulating each category is, 0 (easy watching) to 1 (demanding). The mood slider uses this.",
