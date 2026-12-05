@@ -69,6 +69,10 @@ The magnifier opens search. It looks through what is already in `feed.json` and 
 {"id": "topic-abu-dhabi-grand-prix", "name": "Abu Dhabi Grand Prix", "category": "topics", "type": "topic", "query": "Abu Dhabi Grand Prix"}
 ```
 
+## Interests
+
+An interest is a phrase saved on the device (Settings → Your topics, or "Add interest" in search). Cards whose title or excerpt contain every word of it move to the front of their source, and that source is four times as likely to be drawn next. Interests only reorder what the sources already bring in; to pull in new stories on a subject, pin it as a topic. Settings → Your topics lists both, with how many cards each has in the feed.
+
 ## Mood slider
 
 The slider under the time bar runs from "Wind down" to "Switch on". It scales each category's share by its `energy` score in `public/config.json` (0 = easy watching, 1 = demanding); the middle position leaves your mix exactly as set. Releasing the slider keeps the current card and rebuilds everything after it.

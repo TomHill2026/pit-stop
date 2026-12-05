@@ -46,6 +46,20 @@ const follows = (id) => !state.unfollowed.includes(id);
 const allowanceMin = () => (cfg.testMode && state.allowance) || cfg.allowanceMinutes;
 const allowanceMs = () => allowanceMin() * 60000;
 
+// Interests: phrases saved on this device. A card matches when its title or excerpt contains every word of one.
+const interests = () => state.interests || (state.interests = []);
+const hasInterest = (q) => interests().some((x) => x.toLowerCase() === q.toLowerCase());
+function toggleInterest(q) {
+  q = q.replace(/\s+/g, ' ').trim(); if (!q) return false;
+  const on = !hasInterest(q);
+  state.interests = on ? [...interests(), q] : interests().filter((x) => x.toLowerCase() !== q.toLowerCase());
+  save(); rebuildUnseen(); return on;
+}
+function interestMatcher() {
+  const sets = interests().map((x) => x.toLowerCase().split(/\s+/).filter(Boolean)).filter((w) => w.length);
+  if (!sets.length) return () => false;
+  return (it) => { const hay = `${it.title} ${it.excerpt || ''}`.toLowerCase(); return sets.some((w) => w.every((x) => hay.includes(x))); };
+}
 // Your algorithm: each source's score is its upvotes minus its downvotes.
 function sourceScores() {
   const out = {};
@@ -96,17 +110,18 @@ function buildDeck(seed, size = cfg.deckSize, reuse = false) {
 
   // Within a category: newest first from each source. Which source goes next is a weighted draw:
   // upvoted sources come up more, downvoted ones less, and every pick makes a repeat less likely.
-  const scores = sourceScores();
+  const scores = sourceScores(), hit = interestMatcher();
   const lists = {};
   for (const q of quota) {
     const bySource = new Map();
     for (const it of pool) if (catOf[it.sourceId] === q.id) (bySource.get(it.sourceId) || bySource.set(it.sourceId, []).get(it.sourceId)).push(it);
-    const queues = [...bySource.entries()].map(([id, items]) => ({ items, w: weightOf(scores[id]), taken: 0 }));
+    // Cards matching one of your interests move to the front of their source, and that source is 4x as likely to be drawn next.
+    const queues = [...bySource.entries()].map(([id, items]) => ({ items: [...items.filter(hit), ...items.filter((x) => !hit(x))], w: weightOf(scores[id]), taken: 0 }));
     const out = [];
     while (out.length < size) {
       const live = queues.filter((x) => x.items.length);
       if (!live.length) break;
-      const share = live.map((x) => x.w / (1 + x.taken));
+      const share = live.map((x) => x.w * (hit(x.items[0]) ? 4 : 1) / (1 + x.taken));
       let r = rand() * share.reduce((a, b) => a + b, 0), k = 0;
       while (k < live.length - 1 && (r -= share[k]) > 0) k++;
       out.push(live[k].items.shift()); live[k].taken++;
@@ -497,6 +512,25 @@ async function refreshDeck() {
 }
 
 // ---------- settings ----------
+function topicBox() {
+  const box = h('div', { class: 'topic-box' });
+  const input = h('input', { type: 'text', placeholder: 'Add an interest, e.g. functional mobility', 'aria-label': 'Add an interest', enterkeyhint: 'done', autocapitalize: 'off' });
+  const add = () => { const q = input.value.replace(/\s+/g, ' ').trim(); if (!q) return; if (!hasInterest(q)) toggleInterest(q); input.value = ''; paint(); };
+  input.onkeydown = (e) => { if (e.key === 'Enter') add(); };
+  const count = (q) => { const w = q.toLowerCase().split(/\s+/); return feed.items.filter((it) => { const hay = `${it.title} ${it.excerpt || ''}`.toLowerCase(); return w.every((x) => hay.includes(x)); }).length; };
+  const paint = () => {
+    const pinned = sources.filter((s) => s.type === 'topic');
+    box.replaceChildren(...[
+      h('div', { class: 'topic-add' }, input, h('button', { class: 'pill', onclick: add }, 'Add')),
+      ...interests().map((q) => h('div', { class: 'source-row' }, h('span', { class: 'name' }, q), h('span', { class: 'kind' }, `interest · ${count(q)} in feed`),
+        h('button', { class: 'pill', 'aria-label': `Remove ${q}`, onclick: () => { toggleInterest(q); paint(); } }, 'Remove'))),
+      ...pinned.map((s) => h('div', { class: 'source-row' }, h('span', { class: 'name' }, s.name), h('span', { class: 'kind' }, `pinned · ${feed.items.filter((i) => i.sourceId === s.id).length} in feed`), followPill(s.id))),
+      !interests().length && !pinned.length && h('p', { class: 'note', style: 'margin-top:10px' }, 'Nothing yet.'),
+    ].filter(Boolean));
+  };
+  paint();
+  return box;
+}
 function renderSettings() {
   stopFeedMedia();
   const el = $('#settings');
@@ -525,6 +559,9 @@ function renderSettings() {
   });
   el.replaceChildren(...[
     h('header', {}, h('h1', {}, 'Settings'), h('button', { class: 'done', onclick: () => { el.hidden = true; if (snapshot() !== before) rebuildUnseen(); } }, 'Done')),
+    h('h3', {}, 'Your topics'),
+    h('p', { class: 'note' }, 'Interests are saved on this device: cards that mention one come up first. Pinned topics pull in news on that subject with every fetch.'),
+    topicBox(),
     h('h3', {}, 'Daily mix'), h('p', { class: 'note' }, "Changes reshape the cards you haven't reached yet today."),
     ...mixRows, h('div', { class: 'total' }, h('span', {}, 'Total'), totalEl),
     h('h3', {}, 'Sources'),
@@ -597,14 +634,16 @@ function renderSearch(initial = '') {
     const left = h('span', { class: 'left' }, `${Math.max(1, Math.ceil(searchLeftMs() / 60000))} min of search left today`);
     el._left = left;
     if (!q) {
-      meta.replaceChildren(left, h('span', { class: 'grow' }), ...topics().map((t) => h('button', { class: 'chip', onclick: () => { input.value = t.query; run(); } }, t.name)));
+      meta.replaceChildren(left, h('span', { class: 'grow' }), ...interests().map((t) => h('button', { class: 'chip', onclick: () => { input.value = t; run(); } }, t)), ...topics().map((t) => h('button', { class: 'chip', onclick: () => { input.value = t.query; run(); } }, t.name)));
       return empty('Search', topics().length ? 'Type a subject, or tap a pinned topic above.' : 'Type a subject. Pin it to keep new stories on it coming.');
     }
     const found = searchItems(q);
     const pinned = topics().find((t) => t.query.toLowerCase() === q.toLowerCase());
     const pinBtn = pinned ? h('button', { class: 'chip', onclick: () => unpin(pinned.id) }, 'Unpin topic')
       : canPin !== false && h('button', { class: 'chip go', onclick: (e) => pin(q, e.currentTarget) }, 'Pin topic');
-    meta.replaceChildren(h('span', {}, `${found.length}${found.length === 40 ? '+' : ''} result${found.length === 1 ? '' : 's'}`), h('span', {}, '·'), left, h('span', { class: 'grow' }), pinBtn);
+    const keep = hasInterest(q);
+    const keepBtn = h('button', { class: 'chip' + (keep ? '' : ' go'), onclick: () => { toast(toggleInterest(q) ? 'Added. Matching cards now come up first.' : 'Removed from your interests'); run(); } }, keep ? 'Remove interest' : 'Add interest');
+    meta.replaceChildren(h('span', {}, `${found.length}${found.length === 40 ? '+' : ''} result${found.length === 1 ? '' : 's'}`), h('span', {}, '·'), left, h('span', { class: 'grow' }), keepBtn, pinBtn);
     if (!found.length) return empty('Nothing on that yet.', pinned ? 'This topic is pinned. Stories appear after the next fetch.' : canPin === false ? 'Your sources have not covered it recently.' : 'Pin the topic to start pulling news on it from across the web.');
     const els = found.map((it, i) => card(it, i, found.length));
     results.replaceChildren(...els); results.scrollTop = 0;

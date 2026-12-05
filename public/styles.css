@@ -227,3 +227,8 @@ input[type="range"]::-moz-range-thumb { width: 16px; height: 16px; border: 0; bo
 .results .card--short .media { height: min(40dvh, 400px); }
 .results .empty { height: 100%; display: flex; flex-direction: column; justify-content: center; padding: 0 32px; text-align: center; }
 .media.noimg { display: none; }
+
+.topic-box { margin-top: 12px; }
+.topic-add { display: flex; gap: 10px; margin-bottom: 6px; }
+.topic-add input { flex: 1; min-width: 0; height: 42px; padding: 0 14px; border-radius: 12px; border: 1px solid var(--line); background: var(--surface); color: var(--text); font: inherit; font-size: 16px; outline: none; }
+.topic-add input:focus { border-color: rgba(255, 255, 255, 0.3); }
