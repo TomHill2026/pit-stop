@@ -190,7 +190,7 @@ Fourteen categories are defined in `sources.json`:
 | `world` | A short list of geopolitics, rights, money and investigations sources, plus topics on where to live and earn |
 | `worldmore` | The rest of the news sources; 0% by default |
 | `selfreliance` | Growing food, off-grid, homesteading |
-| `flow` | DJ sets to work to |
+| `flow` | DJ sets to work to, and the DJs and festivals you follow. Part of the Old you mix. |
 | `comedy`, `motorsport`, `sport` | Fun |
 | `topics` | News pulled in on phrases you add |
 | `mypicks` | Empty: add your own feeds |

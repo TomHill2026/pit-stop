@@ -42,8 +42,11 @@
     "clients": 5,
     "owner": 5,
     "bodymind": 5,
-    "hands": 5
+    "hands": 5,
+    "flow": 10
   },
+  "_oldMixAdd": "Shares given to categories that a saved Old you mix does not mention at all (it was made before they existed).",
+  "oldMixAdd": { "flow": 10 },
   "defaultMix": {
     "clients": 15,
     "owner": 10,

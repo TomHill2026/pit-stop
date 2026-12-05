@@ -145,7 +145,8 @@ function remapMix(m) {
   for (const [k, v] of Object.entries(m)) { const id = OLD_IDS[k] || k; out[id] = (out[id] || 0) + (Number(v) || 0); }
   return out;
 }
-const instaMix = () => state.oldMix || taste?.mixFromLikes || cfg.instaMix; // old you: pasted profile, else the Instagram import, else config
+// old you: pasted profile, else the Instagram import, else config. cfg.oldMixAdd gives a share to categories the old mix does not mention.
+const instaMix = () => { const m = state.oldMix || taste?.mixFromLikes || cfg.instaMix; return m && cfg.oldMixAdd ? { ...cfg.oldMixAdd, ...m } : m; };
 function blendedMix() {
   const b = instaMix() ? (state.blend ?? 1) : 1;
   if (b >= 1) return state.mix;
