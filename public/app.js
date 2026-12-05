@@ -63,7 +63,8 @@ const allowanceMin = () => {
   const w = state.wean, base = baseMin();
   return w?.on ? Math.max(Math.min(w.goal, base), base - w.step * daysSince(w.from)) : base;
 };
-const allowanceMs = () => allowanceMin() * 60000;
+// day.floor: today's limit never drops below this (set when the slider is pulled under what is already used, or by a one-off top-up)
+const allowanceMs = () => Math.max(allowanceMin() * 60000, state.day?.floor || 0);
 const span = (min) => (min >= 120 && min % 60 === 0 ? `${min / 60} hours` : min > 90 ? `${Math.floor(min / 60)} h ${min % 60} min` : `${min} minutes`);
 
 // Interests: phrases saved on this device. A card matches when its title or excerpt contains every word of one.
@@ -918,8 +919,16 @@ function limitBox() { // the daily limit, and an optional plan that lowers it a 
   };
   const check = () => { save(); if (state.day.usedMs >= allowanceMs()) { $('#settings').hidden = true; lock(); } };
   // moving the limit restarts the plan from the new figure, today
-  base.oninput = () => { state.limit = +base.value; if (state.wean) state.wean.from = dayOf(); sync(); paintBar(); };
-  base.onchange = check;
+  // A slip of the slider cannot lock you out: pulled under what you have used today, it leaves 5 minutes (or what was left,
+  // if that was less) and the new limit starts in full tomorrow.
+  const KEEP = 5 * 60000;
+  base.oninput = () => {
+    const d = state.day, before = allowanceMs();
+    state.limit = +base.value; if (state.wean) state.wean.from = dayOf();
+    if (allowanceMin() * 60000 < d.usedMs + KEEP) d.floor = Math.max(d.floor || 0, Math.min(before, d.usedMs + KEEP));
+    sync(); paintBar();
+  };
+  base.onchange = () => { if (allowanceMin() * 60000 < (state.day.floor || 0)) toast('Starts tomorrow. Today keeps its last minutes.'); check(); };
   goal.oninput = () => { state.wean.goal = +goal.value; sync(); };
   goal.onchange = () => { goal.blur(); check(); sync(); };
   sync();
@@ -1369,6 +1378,10 @@ async function boot() {
   const cameBack = newVisit();
   for (const c of cats) if (!(c.id in state.mix)) state.mix[c.id] = cfg.defaultMix[c.id] ?? 0; // categories added since the mix was saved
   if (state.timerReset !== cfg.timerReset) { if (state.day) state.day.usedMs = 0; state.timerReset = cfg.timerReset; } // one-off reset from config.json
+  if (cfg.timerLeft && state.timerLeft !== cfg.timerLeft.id) { // one-off top-up from config.json: at least this many minutes left today
+    if (state.day?.date === dayOf()) state.day.floor = Math.max(state.day.floor || 0, state.day.usedMs + cfg.timerLeft.minutes * 60000);
+    state.timerLeft = cfg.timerLeft.id;
+  }
   startDay();
   if (state.mixReset) { delete state.mixReset; save(); rebuildUnseen(); }
   else if (cameBack) rebuildUnseen(); // lead with what is new since last time
