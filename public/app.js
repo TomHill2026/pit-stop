@@ -658,36 +658,88 @@ async function share(it) {
 const outHref = (it) => (it.type === 'podcast' ? `https://open.spotify.com/search/${encodeURIComponent(it.title.slice(0, 90))}/episodes` : it.url);
 const outLabel = (it) => (it.type === 'article' ? 'Read' : it.type === 'podcast' ? 'Spotify' : it.vimeoId ? 'Vimeo' : 'YouTube');
 
-function stopMedia(card) {
+function stopMedia(card, cool = false) { // cool: also drop a player that was loaded in advance and never started
   const m = card.querySelector('.media');
-  if (m?._restore) m._restore();
+  if (m?._restore) m._restore(); else if (cool) m?._cool?.();
   card.querySelector('audio')?.pause();
 }
+// ---------- video cards ----------
+// YouTube's player reports back by message once it is asked to: "ready", and then each change of state (playing, paused, …).
+// Only messages from a player this page made, coming from YouTube's own address, are listened to, and only for those few facts.
+const ytFrames = new Map(); // a player's window -> the card that owns it
+addEventListener('message', (e) => {
+  const heard = ytFrames.get(e.source);
+  if (!heard || typeof e.data !== 'string' || !/^https:\/\/www\.youtube(-nocookie)?\.com$/.test(e.origin)) return;
+  let d; try { d = JSON.parse(e.data); } catch { return; }
+  if (d && typeof d === 'object') heard(d);
+});
+// The next card's player is loaded while you watch the current one (cfg.preload; false switches it off), so that a swipe only
+// has to say "play". Nothing is played in advance: YouTube's rules for players on other sites say a video may only be started
+// once more than half of it is on screen, and a video played unseen would also count as watched. So the video itself is still
+// fetched after the swipe. If a player loaded in advance will not start, twice in a visit, this is given up.
+let warmFails = 0;
+const canWarm = () => cfg.autoplay !== false && cfg.preload !== false && warmFails < 2 && !navigator.connection?.saveData;
 function videoMedia(it) {
   const m = h('div', { class: 'media' });
   const short = it.type === 'short';
+  // frame: the player, when there is one. live: this card is the one playing. shown: the picture has given way to the video.
+  let frame = null, win = null, ready = false, live = false, shown = false, taken = false, on = false, paused = false, held = false, listen, guard, holdTimer;
+  // the same commands, in each player's own words
+  const VIMEO = { mute: { method: 'setMuted', value: true }, unMute: { method: 'setMuted', value: false }, pauseVideo: { method: 'pause' }, playVideo: { method: 'play' } };
+  const cmd = (func, args = []) => { if (!it.vimeoId || VIMEO[func]) frame?.contentWindow?.postMessage(JSON.stringify(it.vimeoId ? VIMEO[func] : { event: 'command', func, args }), it.vimeoId ? 'https://player.vimeo.com' : '*'); };
+  const unframe = () => {
+    clearInterval(listen); clearTimeout(guard); clearTimeout(holdTimer);
+    if (win) ytFrames.delete(win);
+    frame?.remove(); frame = win = null; ready = live = shown = taken = paused = held = false;
+  };
   const thumb = () => {
+    unframe(); m.classList.remove('held', 'live');
     m.replaceChildren(
       it.vimeoId ? img(it.image, it.image) : img(short ? `https://i.ytimg.com/vi/${it.videoId}/oardefault.jpg` : (it.image || `https://i.ytimg.com/vi/${it.videoId}/hqdefault.jpg`), `https://i.ytimg.com/vi/${it.videoId}/hqdefault.jpg`),
       h('button', { class: 'play', 'aria-label': 'Play video', html: ICON.play, onclick: start }));
     m._restore = null;
   };
+  const reveal = () => { // the picture fades and the video is seen
+    if (shown) return;
+    shown = true; clearTimeout(guard); m.classList.add('live');
+    if (m.closest('.card') === autoCard) warmNext(250); // this one is going: the next can load now without getting in its way
+  };
+  const go = () => { cmd(on ? 'unMute' : 'mute'); cmd('playVideo'); };
+  const heard = (d) => {
+    if ((d.event === 'onReady' || d.event === 'initialDelivery') && !ready) {
+      ready = true; clearInterval(listen);
+      if (live) go(); // you got here before it had finished loading
+    }
+    const st = d.info && typeof d.info === 'object' ? d.info.playerState : undefined;
+    if (!live) { if (st === 1) cmd('pauseVideo'); return; } // never plays unless its card is the one on screen
+    if (st === 3 || st === 1) taken = true; // 3: buffering, 1: playing. Either way the player has taken the order to play
+    if (st === 1) reveal();
+  };
+  // auto: the player starts by itself as soon as it has loaded (the card is on screen). Otherwise it loads and waits.
+  const build = (auto) => {
+    // youtubeAccount in config.json: true plays through youtube.com, so a viewer signed in to YouTube in this browser gets their
+    // Premium (no adverts) and the watch lands in their YouTube history; false uses the no-cookie player, which knows nobody.
+    frame = h('iframe', {
+      src: it.vimeoId ? `https://player.vimeo.com/video/${it.vimeoId}?${it.vimeoH ? `h=${it.vimeoH}&` : ''}autoplay=1&muted=${on ? 0 : 1}&playsinline=1&controls=0&title=0&byline=0&portrait=0&dnt=1`
+        : `https://www.${cfg.youtubeAccount ? 'youtube' : 'youtube-nocookie'}.com/embed/${it.videoId}?autoplay=${auto ? 1 : 0}&playsinline=1&rel=0&controls=0&enablejsapi=1&mute=${auto && on ? 0 : 1}`,
+      allow: 'autoplay; encrypted-media; picture-in-picture; fullscreen', allowfullscreen: true,
+      referrerpolicy: 'strict-origin-when-cross-origin', title: it.title, tabindex: -1,
+    });
+    m.prepend(frame); // underneath the picture, which stays in place until the video is actually moving
+    if (it.vimeoId) return;
+    win = frame.contentWindow; ytFrames.set(win, heard);
+    const w = win; let asked = 0; // ask the player to report back, until it does (or ten seconds have gone)
+    listen = setInterval(() => { if (++asked > 40) clearInterval(listen); else w.postMessage('{"event":"listening","id":1,"channel":"widget"}', '*'); }, 250);
+  };
   const start = () => {
     document.querySelectorAll('.card').forEach((c) => c !== m.closest('.card') && stopMedia(c));
     // Sound is off each time the app opens. A tap on any video turns it on for the rest of the visit (browsers also
     // only allow sound once the page has been tapped). A web page cannot read the phone's silent switch or volume keys.
-    let on = soundOn && navigator.userActivation?.hasBeenActive !== false;
-    const frame = h('iframe', {
-      // youtubeAccount in config.json: true plays through youtube.com, so a viewer signed in to YouTube in this browser gets their
-      // Premium (no adverts) and the watch lands in their YouTube history; false uses the no-cookie player, which knows nobody.
-      src: it.vimeoId ? `https://player.vimeo.com/video/${it.vimeoId}?${it.vimeoH ? `h=${it.vimeoH}&` : ''}autoplay=1&muted=${on ? 0 : 1}&playsinline=1&controls=0&title=0&byline=0&portrait=0&dnt=1`
-        : `https://www.${cfg.youtubeAccount ? 'youtube' : 'youtube-nocookie'}.com/embed/${it.videoId}?autoplay=1&playsinline=1&rel=0&controls=0&enablejsapi=1&mute=${on ? 0 : 1}`,
-      allow: 'autoplay; encrypted-media; picture-in-picture; fullscreen', allowfullscreen: true,
-      referrerpolicy: 'strict-origin-when-cross-origin', title: it.title, tabindex: -1,
-    });
-    // the same four commands, in each player's own words
-    const VIMEO = { mute: { method: 'setMuted', value: true }, unMute: { method: 'setMuted', value: false }, pauseVideo: { method: 'pause' }, playVideo: { method: 'play' } };
-    const cmd = (func) => frame.contentWindow?.postMessage(JSON.stringify(it.vimeoId ? VIMEO[func] : { event: 'command', func, args: [] }), it.vimeoId ? 'https://player.vimeo.com' : '*');
+    on = soundOn && navigator.userActivation?.hasBeenActive !== false;
+    const warm = !!frame;
+    live = true;
+    if (!warm) build(true); else if (ready) go(); // a player still loading starts itself the moment it reports in (see heard)
+    if (it.vimeoId) reveal(); // Vimeo does not report back here: show it loading, as before
     const badge = h('span', { class: 'snd', 'aria-hidden': 'true', html: on ? ICON.vol : ICON.mute });
     const setSound = (v) => {
       on = soundOn = v; cmd(on ? 'unMute' : 'mute');
@@ -696,7 +748,6 @@ function videoMedia(it) {
     };
     // The whole video is one button. A tap in the middle pauses and plays; a tap anywhere else turns sound on and off;
     // press and hold pauses until you let go.
-    let holdTimer, held = false, paused = false;
     const setPaused = (v) => { paused = v; cmd(v ? 'pauseVideo' : 'playVideo'); m.classList.toggle('held', v); };
     const release = () => { clearTimeout(holdTimer); if (held && !paused) { cmd('playVideo'); m.classList.remove('held'); } };
     const inMiddle = (e) => {
@@ -709,10 +760,25 @@ function videoMedia(it) {
       onpointerup: release, onpointercancel: release, onpointerleave: release,
       onclick: (e) => { if (held) { held = false; return; } if (paused || inMiddle(e)) setPaused(!paused); else setSound(!on); },
       oncontextmenu: (e) => e.preventDefault() });
-    m.replaceChildren(frame, tap, badge);
+    m.querySelector('.play')?.remove();
+    m.append(tap, badge);
     m._restore = thumb;
+    // Nothing has said "playing" in good time. A player loaded in advance that would not start is swapped for one that starts
+    // itself, the way it always worked; one that was already starting itself is simply shown.
+    clearTimeout(guard);
+    guard = setTimeout(() => {
+      if (shown || !live) return;
+      if (!warm) return reveal();
+      if (taken) { guard = setTimeout(reveal, 4000); return; } // it is fetching the video: a slow connection, not a refusal
+      warmFails++;
+      clearInterval(listen); if (win) ytFrames.delete(win); frame?.remove(); frame = win = null; ready = taken = false;
+      build(true); guard = setTimeout(reveal, 2500);
+    }, warm ? 2200 : 3000);
   };
   m._start = start;
+  m._warm = () => { if (!frame && !it.vimeoId && canWarm()) { on = false; build(false); } }; // load the player now, playing nothing
+  m._warmed = () => !!frame && !live;
+  m._cool = () => { if (frame && !live) unframe(); }; // it was loaded in advance and is not needed after all
   thumb();
   return m;
 }
@@ -979,20 +1045,29 @@ function endCard(n) {
 
 // Autoplay, Instagram-style: a video starts once its card has settled on screen and stops when it leaves.
 let soundOn = false; // this visit only: starts muted every time the app opens
-let autoTimer, autoCard;
+let autoTimer, warmTimer, autoCard;
 const overlayOpen = (cardEl) => !$('#settings').hidden || !$('#story').hidden || (!$('#search').hidden && !cardEl.closest('#search'));
 function autoplaySoon(cardEl) {
   if (cfg.autoplay === false) return;
   clearTimeout(autoTimer); autoCard = cardEl;
-  autoTimer = setTimeout(() => { // short pause so flicking past cards does not start each one
-    const m = cardEl.querySelector('.media');
-    if (m?._start && !m._restore && cardEl.isConnected && !locked && !overlayOpen(cardEl) && document.visibilityState === 'visible') m._start();
-  }, 450);
+  const m = cardEl.querySelector('.media');
+  const ok = () => m?._start && !m._restore && cardEl.isConnected && !locked && !overlayOpen(cardEl) && document.visibilityState === 'visible';
+  if (m?._warmed?.() && ok()) m._start(); // its player was loaded while you watched the card before: start it now
+  else autoTimer = setTimeout(() => { if (ok()) m._start(); }, 450); // short pause so flicking past cards does not start each one
+  warmNext(m?._start ? 4000 : 400); // a video is left alone until it says it is playing (see reveal), or four seconds have gone
+}
+// Load the player of the card after the one on screen, playing nothing, so that a swipe starts it at once.
+function warmNext(ms) {
+  clearTimeout(warmTimer);
+  warmTimer = setTimeout(() => {
+    const c = autoCard;
+    if (c?.isConnected && canWarm() && !locked && !overlayOpen(c) && document.visibilityState === 'visible') c.nextElementSibling?.querySelector('.media')?._warm?.();
+  }, ms);
 }
 // A card has settled on screen: silence every other card in its list first, then start this one.
 // (A neighbour can stay a fraction of a pixel in view on some phones, so "fully gone" is not a safe signal on its own.)
 function nowCurrent(cardEl) {
-  for (const other of cardEl.parentElement.children) if (other !== cardEl) { stopMedia(other); other._leave?.(); }
+  for (const other of cardEl.parentElement.children) if (other !== cardEl) { stopMedia(other, true); other._leave?.(); }
   autoplaySoon(cardEl);
   // fetch the pictures of the next two cards (and the one before) now, so they are already there when you swipe
   for (const near of [cardEl.nextElementSibling, cardEl.nextElementSibling?.nextElementSibling, cardEl.previousElementSibling]) {
@@ -1000,7 +1075,7 @@ function nowCurrent(cardEl) {
   }
 }
 function leftView(cardEl) { if (autoCard === cardEl) clearTimeout(autoTimer); stopMedia(cardEl); cardEl._leave?.(); }
-const stopFeedMedia = () => { clearTimeout(autoTimer); document.querySelectorAll('#feed .card').forEach(stopMedia); };
+const stopFeedMedia = () => { clearTimeout(autoTimer); clearTimeout(warmTimer); document.querySelectorAll('#feed .card').forEach((c) => stopMedia(c, true)); };
 
 let watcher, extending = false;
 // Endless mode: when the last few cards come into view, deal another batch to the same mix and add it underneath.

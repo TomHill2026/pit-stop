@@ -119,6 +119,8 @@ html, body, #feed { overscroll-behavior-y: contain; } /* our own pull-to-refresh
 .media img { opacity: 0; transition: opacity 0.35s ease; }
 .media img.in { opacity: 1; }
 .media.noimg { display: none; }
+/* a video's picture stays over its player until the video is actually moving, then fades away */
+.media.live img { opacity: 0; transition: opacity 0.18s ease; }
 /* Clean video: the player is taller than its frame and centred, so YouTube's title strip (top) and its logo and buttons (bottom)
    fall outside the visible area. The picture itself stays exactly where it was. */
 .media iframe { top: -64px; height: calc(100% + 128px); }
