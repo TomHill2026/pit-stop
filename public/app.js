@@ -464,13 +464,20 @@ function videoMedia(it) {
       badge.innerHTML = on ? ICON.vol : ICON.mute; tap.setAttribute('aria-label', on ? 'Mute video' : 'Turn sound on');
       badge.classList.remove('flash'); void badge.offsetWidth; badge.classList.add('flash');
     };
-    // The whole video is one button: tap toggles sound, press and hold pauses until you let go.
-    let holdTimer, held = false;
-    const release = () => { clearTimeout(holdTimer); if (held) { cmd('playVideo'); m.classList.remove('held'); } };
+    // The whole video is one button. A tap in the middle pauses and plays; a tap anywhere else turns sound on and off;
+    // press and hold pauses until you let go.
+    let holdTimer, held = false, paused = false;
+    const setPaused = (v) => { paused = v; cmd(v ? 'pauseVideo' : 'playVideo'); m.classList.toggle('held', v); };
+    const release = () => { clearTimeout(holdTimer); if (held && !paused) { cmd('playVideo'); m.classList.remove('held'); } };
+    const inMiddle = (e) => {
+      if (!e.detail) return false; // keyboard: no position, so it is the sound toggle
+      const r = tap.getBoundingClientRect();
+      return Math.abs((e.clientX - r.left) / r.width - 0.5) < 0.25 && Math.abs((e.clientY - r.top) / r.height - 0.5) < (short ? 0.2 : 0.38);
+    };
     const tap = h('button', { class: 'tap', 'aria-label': on ? 'Mute video' : 'Turn sound on',
-      onpointerdown: () => { held = false; holdTimer = setTimeout(() => { held = true; cmd('pauseVideo'); m.classList.add('held'); }, 350); },
+      onpointerdown: () => { held = false; if (paused) return; holdTimer = setTimeout(() => { held = true; cmd('pauseVideo'); m.classList.add('held'); }, 350); },
       onpointerup: release, onpointercancel: release, onpointerleave: release,
-      onclick: () => { if (held) { held = false; return; } setSound(!on); },
+      onclick: (e) => { if (held) { held = false; return; } if (paused || inMiddle(e)) setPaused(!paused); else setSound(!on); },
       oncontextmenu: (e) => e.preventDefault() });
     m.replaceChildren(frame, tap, badge);
     m._restore = thumb;
