@@ -626,13 +626,19 @@ function barColour(p) { // green -> yellow at half way -> red at the end
   const g = [48, 209, 88], y = [255, 214, 10], r = [255, 69, 58];
   return `rgb(${(p < 0.5 ? mixRGB(g, y, p / 0.5) : mixRGB(y, r, (p - 0.5) / 0.5)).join(',')})`;
 }
+const BAR = 20; // the bar's resting height in px (matches --bar-base in styles.css); the time left is written inside it
+function paintTune() { // the arrow beside refresh folds the two sliders away or brings them back; the choice is remembered
+  const open = !!state.tune;
+  $('#app').classList.toggle('tune-open', open);
+  $('#tune-btn').setAttribute('aria-expanded', open); $('#tune-btn').setAttribute('aria-label', open ? 'Hide the mood sliders' : 'Show the mood sliders');
+}
 function paintBar() {
   const used = state.day.usedMs, left = Math.max(0, allowanceMs() - used);
   const p = Math.min(1, used / allowanceMs());
   const root = document.documentElement.style, bar = $('#bar');
   // Last 5%: the bar grows downward, slowly at first, until it covers the whole screen at 100%.
   const f = p <= 0.95 ? 0 : (p - 0.95) / 0.05;
-  const height = 6 + Math.pow(f, 1.6) * ($('#app').clientHeight - 6);
+  const height = BAR + Math.pow(f, 1.6) * ($('#app').clientHeight - BAR);
   root.setProperty('--bar-h', height.toFixed(1) + 'px');
   root.setProperty('--p', (p * 100).toFixed(2) + '%');
   root.setProperty('--bar-c', barColour(p));
@@ -644,6 +650,7 @@ function paintBar() {
   const short = left > 60000 ? (mins > 90 ? `${Math.floor(mins / 60)} h ${mins % 60} min left` : `${mins} min left`) : `${Math.ceil(left / 1000)} sec left`;
   $('#bar-count').textContent = short;
   $('#timeleft').textContent = short + (cfg.testMode ? '  ·  test mode' : '');
+  $('#timeleft').style.opacity = f > 0 ? 0 : 1; // once the bar starts to grow it carries its own countdown
 }
 function limitBox() { // the daily limit, and an optional plan that lowers it a little every day
   const pct = (r) => r.style.setProperty('--v', (r.value - r.min) / ((r.max - r.min) || 1) * 100 + '%');
@@ -704,7 +711,7 @@ function lock() {
   watcher?.disconnect();
   $('#feed').replaceChildren(); // removes every player
   $('#settings').hidden = true; $('#story').hidden = true; $('#story').replaceChildren(); $('#gear').hidden = true; $('#saved-btn').hidden = true; $('#bar').hidden = true;
-  $('#refresh-btn').hidden = true; $('#timeleft').hidden = true; $('#mood').hidden = true; $('#blend').hidden = true; $('#search-btn').hidden = true; closeSearch();
+  $('#refresh-btn').hidden = true; $('#tune-btn').hidden = true; $('#timeleft').hidden = true; $('#mood').hidden = true; $('#blend').hidden = true; $('#search-btn').hidden = true; closeSearch();
   const left = h('b', {}, untilMidnight());
   const el = $('#lock');
   el.replaceChildren(h('div', { class: 'big' }, NUDGES[Math.floor(Math.random() * NUDGES.length)]),
@@ -716,7 +723,7 @@ function startDay() {
   ensureDay();
   locked = false;
   $('#lock').hidden = true; $('#gear').hidden = false; $('#saved-btn').hidden = false; $('#bar').hidden = false;
-  $('#refresh-btn').hidden = false; $('#timeleft').hidden = false; $('#mood').hidden = false; $('#blend').hidden = !instaMix(); $('#search-btn').hidden = false;
+  $('#refresh-btn').hidden = false; $('#tune-btn').hidden = false; $('#timeleft').hidden = false; $('#mood').hidden = false; $('#blend').hidden = !instaMix(); $('#search-btn').hidden = false;
   paintSavedBtn();
   paintBar();
   if (state.day.usedMs >= allowanceMs()) lock(); else renderFeed();
@@ -1134,7 +1141,9 @@ async function boot() {
   $('#gear').onclick = renderSettings;
   $('#saved-btn').onclick = renderSaved;
   $('#refresh-btn').onclick = refreshDeck;
-  $('#refresh-btn').hidden = locked;
+  $('#refresh-btn').hidden = locked; $('#tune-btn').hidden = locked;
+  $('#tune-btn').onclick = () => { state.tune = !state.tune; save(); paintTune(); };
+  paintTune();
   { // pull down on the first card to refresh
     const feedEl = $('#feed'), pull = $('#pull');
     let y0 = null, dy = 0;

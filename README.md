@@ -117,7 +117,7 @@ Settings → Feed order is a five-step slider from Most relevant to Most recent.
 
 ## Mood slider
 
-The slider under the time bar runs from "Wind down" to "Switch on". It scales each category's share by its `energy` score in `public/config.json` (0 = easy watching, 1 = demanding); the middle position leaves your mix exactly as set. Releasing the slider keeps the current card and rebuilds everything after it.
+The time left is written inside the coloured bar at the top. The arrow to the left of the refresh button unfolds two sliders and folds them away again; the app remembers which you left it on. The first slider runs from "Wind down" to "Switch on". It scales each category's share by its `energy` score in `public/config.json` (0 = easy watching, 1 = demanding); the middle position leaves your mix exactly as set. Releasing the slider keeps the current card and rebuilds everything after it.
 
 ## Old you ↔ New you slider
 
