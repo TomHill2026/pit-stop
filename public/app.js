@@ -126,17 +126,21 @@ function buildDeck(seed, size = cfg.deckSize, reuse = false) {
   // Within a category: newest first from each source. Which source goes next is a weighted draw:
   // upvoted sources come up more, downvoted ones less, and every pick makes a repeat less likely.
   const scores = sourceScores(), hit = interestMatcher();
+  // Feed order setting: 0 = most relevant (your topics and votes decide, age ignored), 1 = most recent (new cards first, topics barely matter).
+  const fresh = state.fresh ?? 0.5, now = Date.now();
+  const hitBoost = 1 + 6 * (1 - fresh); // 7x at relevant, 4x in the middle, 1x at recent
+  const recency = (it) => (fresh ? Math.exp(-Math.max(0, (now - Date.parse(it.published || 0)) / 864e5 || 30) * fresh * fresh / 3) : 1); // at recent, a card loses half its pull every two days
   const lists = {};
   for (const q of quota) {
     const bySource = new Map();
     for (const it of pool) if (catOf[it.sourceId] === q.id) (bySource.get(it.sourceId) || bySource.set(it.sourceId, []).get(it.sourceId)).push(it);
     // Cards matching one of your interests move to the front of their source, and that source is 4x as likely to be drawn next.
-    const queues = [...bySource.entries()].map(([id, items]) => ({ items: [...items.filter(hit), ...items.filter((x) => !hit(x))], w: weightOf(scores[id]), taken: 0 }));
+    const queues = [...bySource.entries()].map(([id, items]) => ({ items: fresh < 0.75 ? [...items.filter(hit), ...items.filter((x) => !hit(x))] : items, w: weightOf(scores[id]), taken: 0 }));
     const out = [];
     while (out.length < size) {
       const live = queues.filter((x) => x.items.length);
       if (!live.length) break;
-      const share = live.map((x) => x.w * (hit(x.items[0]) ? 4 : 1) / (1 + x.taken));
+      const share = live.map((x) => x.w * (hit(x.items[0]) ? hitBoost : 1) * recency(x.items[0]) / (1 + x.taken));
       let r = rand() * share.reduce((a, b) => a + b, 0), k = 0;
       while (k < live.length - 1 && (r -= share[k]) > 0) k++;
       out.push(live[k].items.shift()); live[k].taken++;
@@ -184,7 +188,7 @@ function rebuildUnseen() {
   const total = cfg.endless ? kept.length + cfg.deckSize : (d.size ?? d.deck.length); // endless: just the next batch
   if (kept.length >= total) return;
   for (const it of d.deck.slice(kept.length)) delete state.seen[it.id];
-  const rest = buildDeck(`${d.date}:${kept.length}:${Math.round((state.mood ?? 0.5) * 20)}:${Math.round((state.blend ?? 1) * 20)}`, total - kept.length, !!cfg.testMode);
+  const rest = buildDeck(`${d.date}:${kept.length}:${Math.round((state.mood ?? 0.5) * 20)}:${Math.round((state.blend ?? 1) * 20)}:${Math.round((state.fresh ?? 0.5) * 20)}`, total - kept.length, !!cfg.testMode);
   for (const it of rest) state.seen[it.id] = d.date;
   d.deck = [...kept, ...rest]; d.size = d.deck.length; d.exhausted = false;
   save(); renderFeed();
@@ -607,6 +611,14 @@ function newYouBox() {
   paint();
   return box;
 }
+function freshRow() {
+  const r = h('input', { type: 'range', min: 0, max: 100, step: 25, value: Math.round((state.fresh ?? 0.5) * 100), 'aria-label': 'Feed order: most relevant to most recent' });
+  const label = h('span');
+  const paint = () => { r.style.setProperty('--v', r.value + '%'); label.textContent = ['Most relevant', 'Mostly relevant', 'Balanced', 'Mostly recent', 'Most recent'][r.value / 25]; };
+  r.oninput = () => { state.fresh = r.value / 100; paint(); save(); };
+  paint();
+  return h('div', { class: 'mix-row' }, h('div', { class: 'top' }, h('span', {}, 'Relevant ↔ Recent'), label), r);
+}
 function topicBox() {
   const box = h('div', { class: 'topic-box' });
   const input = h('input', { type: 'text', placeholder: 'Add a topic, e.g. permaculture', 'aria-label': 'Add a topic', enterkeyhint: 'done', autocapitalize: 'off' });
@@ -638,7 +650,7 @@ function topicBox() {
 function renderSettings() {
   stopFeedMedia();
   const el = $('#settings');
-  const snapshot = () => JSON.stringify([state.mix, [...state.unfollowed].sort()]);
+  const snapshot = () => JSON.stringify([state.mix, [...state.unfollowed].sort(), state.fresh ?? 0.5]);
   const before = snapshot();
   const scores = sourceScores();
   const totalEl = h('span');
@@ -666,6 +678,9 @@ function renderSettings() {
     h('h3', {}, 'New you'),
     h('p', { class: 'note' }, 'An interview with Claude about where you are going sets your mix and topics. Nothing you paste leaves this device.'),
     newYouBox(),
+    h('h3', {}, 'Feed order'),
+    h('p', { class: 'note' }, 'Most relevant puts your topics and upvoted sources first, even if a card is weeks old. Most recent puts new cards first, even if they are a looser fit.'),
+    freshRow(),
     h('h3', {}, 'Your topics'),
     h('p', { class: 'note' }, 'Subjects you want more of. Cards that mention one come up first.'),
     topicBox(),
@@ -870,6 +885,7 @@ async function boot() {
   if (state.mixReset) { delete state.mixReset; save(); rebuildUnseen(); }
   if (taste && !locked && state.tasteSeen !== taste.generatedAt) renderStory(); // shown once per import
   setInterval(tick, 1000);
+  if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {}); // lets Chrome install it as a full app
   addEventListener('pagehide', save);
   document.addEventListener('visibilitychange', () => { last = Date.now(); save(); });
   const mood = $('#mood input');

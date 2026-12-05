@@ -100,6 +100,10 @@ The code looks like this:
 
 `sources.json` is the shared library of feeds; edit it to add or remove sources. `public/config.json` holds the default mix and limits for anyone who has not pasted a profile.
 
+## Feed order
+
+Settings → Feed order is a five-step slider from Most relevant to Most recent. At relevant, cards matching your topics and sources you have upvoted come first whatever their age (up to the fetcher's 45-day window). At recent, a card loses half its pull every two days and topics barely matter. The middle is the default. In test mode the refresh button also reloads `feed.json`, so it picks up whatever the last hourly fetch brought in.
+
 ## Mood slider
 
 The slider under the time bar runs from "Wind down" to "Switch on". It scales each category's share by its `energy` score in `public/config.json` (0 = easy watching, 1 = demanding); the middle position leaves your mix exactly as set. Releasing the slider keeps the current card and rebuilds everything after it.
