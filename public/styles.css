@@ -21,7 +21,8 @@
   --bar-h: 3px;
   --bar-base: 3px;
   --bar-c: var(--text);
-  --top: 56px; /* clear of the menu button */
+  --top: 56px; /* clear of the time left, written at the top */
+  --foot: 52px; /* the menu button, bottom right, under the button rail */
   --ease: cubic-bezier(0.2, 0.8, 0.2, 1);
 }
 * { box-sizing: border-box; margin: 0; -webkit-tap-highlight-color: transparent; }
@@ -57,7 +58,8 @@ a { color: inherit; text-decoration: none; }
 #timeleft { position: absolute; z-index: 31; top: calc(env(safe-area-inset-top) + 22px); left: 16px; font-size: var(--fs-1); font-weight: 600; letter-spacing: 0.02em; line-height: 1; color: rgba(255, 255, 255, 0.85); text-shadow: 0 1px 4px rgba(0, 0, 0, 0.8); font-variant-numeric: tabular-nums; pointer-events: none; transition: opacity 0.4s; }
 
 /* ---------- the one button, and the sheet it opens ---------- */
-#menu-btn { position: absolute; z-index: 20; top: calc(env(safe-area-inset-top) + 6px); right: 8px; width: 44px; height: 44px; display: grid; place-items: center; color: #fff; transition: transform 0.15s; }
+/* The menu button sits bottom right, at the foot of the button rail, where a thumb already is. */
+#menu-btn { position: absolute; z-index: 20; bottom: calc(env(safe-area-inset-bottom) + 8px); right: 6px; width: 44px; height: 44px; border-radius: 50%; display: grid; place-items: center; color: #fff; background: radial-gradient(closest-side, rgba(0, 0, 0, 0.34), rgba(0, 0, 0, 0.16) 60%, rgba(0, 0, 0, 0)); transition: transform 0.15s; }
 #menu-btn .ic { filter: drop-shadow(0 1px 3px rgba(0, 0, 0, 0.6)); }
 #menu-btn:active { transform: scale(0.88); }
 #menu { position: absolute; inset: 0; z-index: 34; display: flex; align-items: flex-end; background: rgba(0, 0, 0, 0.5); animation: fade-in 0.2s ease both; }
@@ -109,9 +111,9 @@ html, body, #feed { overscroll-behavior-y: contain; } /* our own pull-to-refresh
 /* .bg is a tiny canvas (36 x 64) painted once, already blurred and darkened, and stretched over the card: no live filter to pay for while swiping */
 .bg { position: absolute; z-index: 0; inset: 0; width: 100%; height: 100%; opacity: 0; transition: opacity 0.5s ease; pointer-events: none; }
 .bg.in { opacity: 1; }
-/* The stage centres its picture in the space between the menu button and the top of the button rail. */
+/* The stage centres its picture in the space above the button rail. */
 .stage { grid-row: 1; position: relative; z-index: 0; min-height: 0; overflow: hidden; display: flex; flex-direction: column; align-items: center;
-  padding-top: max(calc(var(--top) + env(safe-area-inset-top)), calc((100cqh - 270px - var(--mh)) / 2)); }
+  padding-top: max(calc(var(--top) + env(safe-area-inset-top)), calc((100cqh - 318px - var(--mh)) / 2)); }
 .media { position: relative; flex: none; width: 100%; aspect-ratio: 16 / 9; overflow: hidden; background: var(--surface); }
 .media img, .media iframe { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; border: 0; display: block; }
 .media img { opacity: 0; transition: opacity 0.35s ease; }
@@ -147,7 +149,7 @@ html, body, #feed { overscroll-behavior-y: contain; } /* our own pull-to-refresh
 .play svg { width: 24px; height: 24px; fill: #fff; margin-left: 3px; }
 .snd { position: absolute; top: 8px; right: 8px; z-index: 3; width: 34px; height: 34px; border-radius: 50%; display: grid; place-items: center; color: #fff; background: rgba(0, 0, 0, 0.5); pointer-events: none; }
 .snd svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; }
-.card--short .snd { top: calc(env(safe-area-inset-top) + 11px); right: 56px; background: none; }
+.card--short .snd { top: calc(env(safe-area-inset-top) + 11px); right: 11px; background: none; }
 .card--short .snd { background: radial-gradient(closest-side, rgba(0, 0, 0, 0.3), rgba(0, 0, 0, 0)); }
 .card--short .snd svg { width: 22px; height: 22px; }
 @keyframes sndflash { 0% { transform: scale(1); } 30% { transform: scale(1.45); } 100% { transform: scale(1); } }
@@ -191,7 +193,8 @@ html, body, #feed { overscroll-behavior-y: contain; } /* our own pull-to-refresh
 .results .item:not(.open) .points { display: none; }
 
 /* the rail: fit ring, then vote, note, save, share, open */
-.rail { position: absolute; z-index: 3; right: 6px; bottom: calc(12px + env(safe-area-inset-bottom)); display: flex; flex-direction: column; align-items: center; }
+.rail { position: absolute; z-index: 3; right: 6px; bottom: calc(8px + var(--foot) + env(safe-area-inset-bottom)); display: flex; flex-direction: column; align-items: center; }
+.results .rail { bottom: calc(12px + env(safe-area-inset-bottom)); } /* search has no menu button under its cards */
 .icon { width: 44px; height: 44px; border-radius: 50%; display: grid; place-items: center; color: var(--dim); flex: none; transition: color 0.15s, transform 0.15s; }
 .icon:active { transform: scale(0.84); }
 .icon svg { width: 22px; height: 22px; }

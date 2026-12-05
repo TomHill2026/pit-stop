@@ -77,7 +77,7 @@ Reads an Instagram "Download your information" export (HTML format) and writes `
 
 ## Search and your topics
 
-Search (in the menu, top right) opens search. It looks through what is already in `feed.json` and has its own budget (`searchMinutes` in `public/config.json`, 10 by default) inside the daily allowance.
+Search (in the menu, bottom right) opens search. It looks through what is already in `feed.json` and has its own budget (`searchMinutes` in `public/config.json`, 10 by default) inside the daily allowance.
 
 Any search has one button: **Add** (or **Remove**). Settings → Your topics lists everything added, with how many cards each has in the feed, and has its own Add box.
 

@@ -1073,7 +1073,7 @@ function barColour(p) { // white for most of the day's time, warming to orange, 
   return `rgb(${(p < 0.6 ? w : p < 0.9 ? mixRGB(w, o, (p - 0.6) / 0.3) : mixRGB(o, r, (p - 0.9) / 0.1)).join(',')})`;
 }
 const BAR = 3; // the hairline's resting height in px (matches --bar-base in styles.css)
-// The menu: one button top right opens a sheet with the time left, search, saved, new cards, settings and the two sliders.
+// The menu: one button bottom right, under the button rail, opens a sheet with the time left, search, saved, new cards, settings and the two sliders.
 function openMenu() {
   if (locked) return;
   const m = $('#menu'); m.classList.remove('closing'); m.hidden = false; $('#menu-btn').setAttribute('aria-expanded', 'true'); paintBar();
