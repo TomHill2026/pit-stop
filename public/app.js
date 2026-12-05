@@ -1119,9 +1119,9 @@ function lock() {
   $('#refresh-btn').hidden = true; $('#tune-btn').hidden = true; $('#timeleft').hidden = true; $('#mood').hidden = true; $('#blend').hidden = true; $('#search-btn').hidden = true; closeSearch();
   const left = h('b', {}, untilMidnight());
   const el = $('#lock');
-  el.replaceChildren(h('div', { class: 'big' }, NUDGES[Math.floor(Math.random() * NUDGES.length)]),
+  el.replaceChildren(...[h('div', { class: 'big' }, NUDGES[Math.floor(Math.random() * NUDGES.length)]),
     h('p', { class: 'sub' }, `That's your ${span(allowanceMin())}. The feed is closed until midnight. Back in `, left, '.'),
-    cfg.testMode && h('button', { class: 'reset', onclick: resetTimer }, 'Reset timer (test mode)'));
+    cfg.testMode && h('button', { class: 'reset', onclick: resetTimer }, 'Reset timer (test mode)')].filter(Boolean));
   el._left = left; el.hidden = false;
 }
 function startDay() {
