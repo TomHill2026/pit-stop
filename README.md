@@ -43,9 +43,11 @@ Open `http://<laptop's Wi-Fi address>:4174` in Chrome on the phone (find the add
 
 In test mode, Settings → Limits has a slider for the daily limit (5 to 90 minutes) and a "Reset timer" button. With `"testMode": false` both disappear and `allowanceMinutes` in `public/config.json` is the limit.
 
-## Deploying later
+## Published site
 
-Host `public/` on any static host and run `node scripts/fetch.mjs` on a schedule (for example a GitHub Actions cron that commits `public/feed.json`).
+Live at https://tomhill2026.github.io/pit-stop/ from the public repository `TomHill2026/pit-stop`. `.github/workflows/publish.yml` runs every hour (and on every push): it fetches all sources on GitHub's servers and publishes `public/`. `feed.json` is not stored in the repository; each run starts from the feed that is live.
+
+To change the published app, edit files here, then commit and push. `public/taste.json`, `instagram-rules.json` and `fetch.log` are git-ignored and never uploaded; the Insta slider online uses `instaMix` in `public/config.json`. Pinning topics from inside the app does not work on the published site: add the topic line to `sources.json` and push. GitHub pauses the hourly schedule after 60 days without a push.
 
 ## Instagram import
 
