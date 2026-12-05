@@ -3,7 +3,7 @@
   "timerReset": 1,
   "_timerLeft": "One-off top-up: the next time the app opens, today has at least this many minutes left. Change id to use it again.",
   "timerLeft": {
-    "id": 2,
+    "id": 3,
     "minutes": 60
   },
   "endless": true,
