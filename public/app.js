@@ -42,8 +42,14 @@ function load() {
 }
 const save = () => localStorage.setItem(KEY, JSON.stringify(state));
 const follows = (id) => !state.unfollowed.includes(id);
-// In test mode the daily limit can be set in Settings (state.allowance); otherwise config.json decides.
-const allowanceMin = () => (cfg.testMode && state.allowance) || cfg.allowanceMinutes;
+// The daily limit: set in Settings (state.limit), else config.json's. An optional plan (state.wean) takes a little off every day
+// until it reaches the goal: { on, from: 'YYYY-MM-DD', step: minutes a day, goal: minutes }.
+const baseMin = () => state.limit || cfg.allowanceMinutes;
+const daysSince = (d) => Math.max(0, Math.round((new Date(dayOf() + 'T00:00') - new Date(d + 'T00:00')) / 86400000));
+const allowanceMin = () => {
+  const w = state.wean, base = baseMin();
+  return w?.on ? Math.max(Math.min(w.goal, base), base - w.step * daysSince(w.from)) : base;
+};
 const allowanceMs = () => allowanceMin() * 60000;
 const span = (min) => (min >= 120 && min % 60 === 0 ? `${min / 60} hours` : min > 90 ? `${Math.floor(min / 60)} h ${min % 60} min` : `${min} minutes`);
 
@@ -585,13 +591,49 @@ function paintBar() {
   $('#bar-count').textContent = short;
   $('#timeleft').textContent = short + (cfg.testMode ? '  ·  test mode' : '');
 }
-let limitText;
-function limitSlider() { // test mode only: tune the daily limit down bit by bit
-  const r = h('input', { type: 'range', min: 5, max: 240, step: 5, value: allowanceMin(), 'aria-label': 'Daily limit in minutes', style: 'width:100%;margin-top:14px' });
-  r.style.setProperty('--v', (allowanceMin() - 5) / 235 * 100 + '%');
-  r.oninput = () => { state.allowance = +r.value; limitText.textContent = `${span(+r.value)} a day`; r.style.setProperty('--v', (r.value - 5) / 235 * 100 + '%'); paintBar(); };
-  r.onchange = () => { save(); if (state.day.usedMs >= allowanceMs()) { $('#settings').hidden = true; lock(); } };
-  return r;
+function limitBox() { // the daily limit, and an optional plan that lowers it a little every day
+  const pct = (r) => r.style.setProperty('--v', (r.value - r.min) / ((r.max - r.min) || 1) * 100 + '%');
+  // with the plan on, start again from today's figure each time this opens, so the slider always shows today's limit
+  if (state.wean?.on) { state.limit = allowanceMin(); state.wean.from = dayOf(); save(); }
+  const head = h('span'), baseLabel = h('span'), goalLabel = h('span'), status = h('p', { class: 'note', style: 'margin:10px 0 0' });
+  const base = h('input', { type: 'range', min: 5, max: 240, step: 5, value: baseMin(), 'aria-label': 'Daily limit in minutes' });
+  const goal = h('input', { type: 'range', min: 5, max: 240, step: 5, value: 30, 'aria-label': 'Goal in minutes' });
+  const toggle = h('button', { class: 'pill', onclick: () => {
+    const w = state.wean ||= { step: 1, goal: Math.min(30, baseMin()) };
+    w.on = !w.on; w.from = dayOf(); save(); sync(); paintBar();
+  } });
+  const steps = [1, 2, 5].map((n) => h('button', { class: 'pill', onclick: () => { state.wean.step = n; save(); sync(); } }, `${n} min`));
+  const plan = h('div', {},
+    h('div', { class: 'mix-row' }, h('div', { class: 'top' }, h('span', {}, 'Each day, take off'), h('span')), h('div', { style: 'display:flex;gap:8px;margin-top:10px' }, steps)),
+    h('div', { class: 'mix-row' }, h('div', { class: 'top' }, h('span', {}, 'Until it reaches'), goalLabel), goal),
+    status);
+  const sync = () => {
+    const w = state.wean, on = !!w?.on, b = baseMin(), today = allowanceMin();
+    head.textContent = `${span(today)} ${on && today > w.goal ? 'today' : 'a day'}`;
+    baseLabel.textContent = span(b); pct(base);
+    toggle.textContent = on ? 'On' : 'Off'; toggle.classList.toggle('on', on); toggle.setAttribute('aria-pressed', on);
+    plan.hidden = !on;
+    if (!on) return;
+    if (w.goal > b) w.goal = b;
+    if (document.activeElement !== goal) { goal.max = b; goal.value = w.goal; } goalLabel.textContent = span(w.goal); pct(goal);
+    steps.forEach((el, i) => el.classList.toggle('on', [1, 2, 5][i] === w.step));
+    const days = Math.ceil((b - w.goal) / w.step) - daysSince(w.from);
+    const when = new Date(); when.setDate(when.getDate() + days);
+    status.textContent = days <= 0 ? `You are at your goal of ${span(w.goal)} a day.`
+      : `${span(today)} today, ${span(Math.max(w.goal, today - w.step))} tomorrow. It reaches ${span(w.goal)} on ${when.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' })}.`;
+  };
+  const check = () => { save(); if (state.day.usedMs >= allowanceMs()) { $('#settings').hidden = true; lock(); } };
+  // moving the limit restarts the plan from the new figure, today
+  base.oninput = () => { state.limit = +base.value; if (state.wean) state.wean.from = dayOf(); sync(); paintBar(); };
+  base.onchange = check;
+  goal.oninput = () => { state.wean.goal = +goal.value; sync(); };
+  goal.onchange = () => { goal.blur(); check(); sync(); };
+  sync();
+  return h('div', {},
+    h('p', { class: 'limits' }, cfg.endless ? 'No card limit' : `${cfg.deckSize} cards a day`, h('br'), head),
+    h('div', { class: 'mix-row' }, h('div', { class: 'top' }, h('span', {}, 'Daily limit'), baseLabel), base),
+    h('div', { class: 'mix-row' }, h('div', { class: 'top', style: 'align-items:center' }, h('span', {}, 'Lower it a little every day'), toggle)),
+    plan);
 }
 function resetTimer() { // test mode only
   if (!cfg.testMode) return;
@@ -820,11 +862,10 @@ function renderSettings() {
     h('h3', {}, 'YouTube'),
     ytBox(),
     h('h3', {}, 'Limits'),
-    h('p', { class: 'limits' }, cfg.endless ? 'No card limit' : `${cfg.deckSize} cards a day`, h('br'), limitText = h('span', {}, `${span(allowanceMin())} a day`)),
-    cfg.testMode && limitSlider(),
-    cfg.testMode && h('p', { class: 'note', style: 'margin-top:10px;color:var(--accent)' }, 'Test mode is on: you can change the daily limit and reset the timer. Turn it off in config.json.'),
+    limitBox(),
+    cfg.testMode && h('p', { class: 'note', style: 'margin-top:10px;color:var(--accent)' }, 'Test mode is on: you can reset the timer. Turn it off in config.json.'),
     cfg.testMode && h('button', { class: 'pill', style: 'margin-top:12px', onclick: () => { el.hidden = true; resetTimer(); } }, 'Reset timer'),
-    h('p', { class: 'note', style: 'margin-top:10px' }, `${cfg.testMode ? 'With test mode off, the limit is fixed and the reset button goes away.' : "These can't be changed here."}${feed.generatedAt ? ' Feed updated ' + ago(feed.generatedAt) + '.' : ''}`)].filter(Boolean));
+    h('p', { class: 'note', style: 'margin-top:14px' }, `Once today's time is used up the feed closes until midnight, and the limit can't be raised from the closed screen.${feed.generatedAt ? ' Feed updated ' + ago(feed.generatedAt) + '.' : ''}`)].filter(Boolean));
   el.scrollTop = 0; el.hidden = false;
 }
 

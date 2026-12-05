@@ -17,7 +17,7 @@ Node lives at `~/.local/node/bin/node` on this laptop. Add it to your PATH or us
 | --- | --- |
 | `sources.json` | The source library. Edit this to add or remove feeds. |
 | `scripts/fetch.mjs` | Fetcher. Failed feeds are logged to `fetch.log` and keep their last good items. |
-| `public/config.json` | Daily allowance (45 min), default category mix, and `endless` (true = keep scrolling, cards arrive in batches of `deckSize`; false = a fixed deck of `deckSize` cards a day). Deliberately not editable in the app. `"testMode": true` adds a daily-limit slider and a "Reset timer" button in Settings; it is `false` now, so the limit is `allowanceMinutes` (180) and can only be changed here. |
+| `public/config.json` | Starting daily limit (`allowanceMinutes`, 180), default category mix, and `endless` (true = keep scrolling, cards arrive in batches of `deckSize`; false = a fixed deck of `deckSize` cards a day). `"testMode": true` adds a "Reset timer" button in Settings. |
 | `public/feed.json` | Fetcher output. The app reads only this. |
 | `public/` | The whole app. Deploy this folder as static files. |
 
@@ -31,6 +31,8 @@ Node lives at `~/.local/node/bin/node` on this laptop. Add it to your PATH or us
 
 - The deck is built once per day from followed sources, to the category mix, and then frozen. Mix and follow changes rebuild only the cards not yet reached that day; the total never grows. Votes take effect whenever a deck is built.
 - Time counts while the app is on screen, or while a podcast is playing. A set from the Flow category playing while the app is in the background does not count. At 100% the feed locks until local midnight.
+- Settings → Limits has the daily limit (5 minutes to 4 hours) and "Lower it a little every day": pick 1, 2 or 5 minutes a day and a goal, and the limit drops by that much each midnight until it reaches the goal, with no reminders. Moving the limit slider restarts the plan from the new figure. Once the feed has closed for the day there is no way back into Settings, so the limit cannot be raised to reopen it.
+- In Settings a slider moves only when you drag its dot; touching the line scrolls the page.
 - State (mix, follows, today's deck, time used) is in the browser's localStorage.
 
 ## On your phone (same Wi-Fi)
@@ -41,7 +43,7 @@ node scripts/serve.mjs --lan --port=4174
 
 Open `http://<laptop's Wi-Fi address>:4174` in Chrome on the phone (find the address with `ipconfig getifaddr en0`), then Chrome menu → "Add to Home screen". It works while the laptop is awake, running this command, and on the same Wi-Fi. The phone keeps its own timer, votes and saves. Pinning topics is switched off over Wi-Fi, and the share button may not work because the address is not https.
 
-In test mode, Settings → Limits has a slider for the daily limit (5 to 90 minutes) and a "Reset timer" button. With `"testMode": false` both disappear and `allowanceMinutes` in `public/config.json` is the limit.
+In test mode, Settings → Limits also has a "Reset timer" button.
 
 ## Published site
 
