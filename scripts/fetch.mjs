@@ -190,6 +190,14 @@ const YT_EVERY_HOURS = 12;
 const YT_MIN_VIEWS = 1000;    // the quality bar: enough people watched it
 const YT_MIN_SECONDS = 180;   // and it is a proper video, not a clip
 const YT_KEEP = 6;            // videos kept per topic per search
+const YT_RULES = 2;           // raise this after changing the rules here: every topic is searched again and its old videos dropped
+// On topic: most of the phrase's words (by their first five letters, so "deals" matches "deal") appear in the title, description or tags.
+export function onTopic(query, v) {
+  const words = query.toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length > 2).map((w) => w.slice(0, 5));
+  const hay = `${v.snippet?.title || ''} ${v.snippet?.description || ''} ${(v.snippet?.tags || []).join(' ')}`.toLowerCase();
+  return words.filter((w) => hay.includes(w)).length >= Math.ceil(words.length * 2 / 3);
+}
+const inEnglish = (v) => { const l = v.snippet?.defaultAudioLanguage || v.snippet?.defaultLanguage || ''; return !l || /^en/i.test(l); };
 let ytOff = '';               // set when YouTube refuses the key or the day's allowance is spent: stop asking for this run
 export const isoSeconds = (d = '') => {
   const m = d.match(/^P(?:(\d+)D)?T?(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?$/) || [];
@@ -218,6 +226,7 @@ export async function searchYouTube(src, key = YT_KEY) {
   const full = await ytApi('videos', { part: 'snippet,contentDetails,statistics', id: ids.join(',') }, key);
   return (full.items || [])
     .filter((v) => (v.snippet?.liveBroadcastContent || 'none') === 'none' && isoSeconds(v.contentDetails?.duration) >= YT_MIN_SECONDS && +(v.statistics?.viewCount || 0) >= YT_MIN_VIEWS)
+    .filter((v) => inEnglish(v) && onTopic(src.query, v))
     .sort((a, b) => b.statistics.viewCount - a.statistics.viewCount)
     .slice(0, YT_KEEP)
     .map((v) => ({
@@ -249,7 +258,8 @@ export async function main(only) {
   }));
 
   // topics: add videos from a YouTube search, when a key is set and the topic has not been searched lately
-  const ytSearched = Object.fromEntries(Object.entries(previous.ytSearched || {}).filter(([id]) => sources.some((s) => s.id === id)));
+  const rulesChanged = YT_KEY && !only && previous.ytRules !== YT_RULES;
+  const ytSearched = rulesChanged ? {} : Object.fromEntries(Object.entries(previous.ytSearched || {}).filter(([id]) => sources.some((s) => s.id === id)));
   if (YT_KEY) {
     let asked = 0, got = 0;
     for (let i = 0; i < todo.length && !ytOff; i++) {
@@ -263,7 +273,12 @@ export async function main(only) {
 
   const known = new Set(sources.map((s) => s.id));
   const byId = new Map();
-  for (const it of previous.items || []) if (known.has(it.sourceId)) byId.set(it.id, it); // keep last good items
+  const topicIds = new Set(sources.filter((s) => s.type === 'topic').map((s) => s.id));
+  for (const it of previous.items || []) {
+    if (!known.has(it.sourceId)) continue;
+    if (rulesChanged && it.videoId && topicIds.has(it.sourceId)) continue; // found under the old search rules
+    byId.set(it.id, it); // keep last good items
+  }
   const failures = only ? (previous.failures || []).filter((f) => sources.some((s) => s.name === f.source)) : [];
   results.forEach((r, i) => {
     for (const it of r.out) byId.set(it.id, { ...byId.get(it.id), ...it });
@@ -293,7 +308,7 @@ export async function main(only) {
     categories,
     sources: sources.map(({ id, name, category, type, query }) => ({ id, name, category, type, ...(query && { query }) })),
     items, failures,
-    ...(Object.keys(ytSearched).length && { ytSearched }),
+    ...(Object.keys(ytSearched).length && { ytSearched, ytRules: rulesChanged ? YT_RULES : previous.ytRules }),
   }));
 
   const line = `${now}  ${only ? `[only ${only}] ` : ''}${sources.length - new Set(failures.map((f) => f.source)).size}/${sources.length} sources ok, ${items.length} items`;

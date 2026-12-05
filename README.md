@@ -76,7 +76,7 @@ Any search has one button: **Add** (or **Remove**). Settings → Your topics lis
 
 ### Videos for your topics (optional)
 
-With a YouTube Data API key, every topic also brings in the most-watched recent videos on its phrase, from any channel, not only the ones in `sources.json`. A video has to be at least three minutes long, have 1,000 views or more and be under 45 days old; the six most-watched per topic are kept. Each topic is searched at most every 12 hours, which for 14 topics uses under a third of YouTube's free daily allowance.
+With a YouTube Data API key, every topic also brings in the most-watched recent videos on its phrase, from any channel, not only the ones in `sources.json`. A video has to be at least three minutes long, have 1,000 views or more, be under 45 days old, be in English where YouTube says what language it is in, and mention most of the phrase's words in its title, description or tags; the six most-watched per topic are kept. After changing these rules, raise `YT_RULES` so every topic is searched afresh. Each topic is searched at most every 12 hours, which for 14 topics uses under a third of YouTube's free daily allowance.
 
 1. In the Google Cloud project: APIs & Services → Credentials → Create credentials → **API key**. Edit the key and under API restrictions choose **YouTube Data API v3** only.
 2. On GitHub: the repository → Settings → Secrets and variables → Actions → New repository secret. Name it `YOUTUBE_API_KEY` and paste the key as the value.
