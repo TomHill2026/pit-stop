@@ -184,10 +184,17 @@ function buildDeck(seed, size = cfg.deckSize, reuse = false) {
     for (const it of pool) if (catOf[it.sourceId] === q.id) (bySource.get(it.sourceId) || bySource.set(it.sourceId, []).get(it.sourceId)).push(it);
     // Cards matching one of your interests move to the front of their source, and that source is 4x as likely to be drawn next.
     const byFit = (list) => list.map((x, k) => [x, k]).sort((a, b) => (b[0].score ?? 5) - (a[0].score ?? 5) || a[1] - b[1]).map((x) => x[0]); // best fit first, then newest
-    const queues = [...bySource.entries()].map(([id, items]) => ({ items: fresh < 0.75 ? [...byFit(items.filter(hit)), ...byFit(items.filter((x) => !hit(x)))] : items, w: weightOf(scores[id]), taken: 0 }));
+    const sorted = (items) => (fresh < 0.75 ? [...byFit(items.filter(hit)), ...byFit(items.filter((x) => !hit(x)))] : items);
+    // Video first: an article or podcast is held back unless it is a seriously good fit (cfg.videoFirst, 7 of 10). The held-back
+    // ones are only dealt once the category has no video left, so a category that is mostly reading does not go empty.
+    const bar = cfg.videoFirst ?? 7;
+    const lead = (it) => !bar || it.type === 'video' || it.type === 'short' || (it.score ?? 0) >= bar;
+    const queuesOf = (keep) => [...bySource.entries()].map(([id, items]) => ({ items: sorted(items.filter(keep)), w: weightOf(scores[id]), taken: 0 }));
+    const first = queuesOf(lead), later = queuesOf((it) => !lead(it));
     const out = [];
     while (out.length < size) {
-      const live = queues.filter((x) => x.items.length);
+      let live = first.filter((x) => x.items.length);
+      if (!live.length) live = later.filter((x) => x.items.length);
       if (!live.length) break;
       const share = live.map((x) => x.w * (hit(x.items[0]) ? hitBoost : 1) * recency(x.items[0]) * fit(x.items[0]) * (newSince(x.items[0]) ? 2.5 : 1) / (1 + x.taken));
       let r = rand() * share.reduce((a, b) => a + b, 0), k = 0;
