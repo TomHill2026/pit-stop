@@ -116,6 +116,23 @@ The second slider blends two mixes: at "New you" you get the Daily mix from Sett
 
 Videos start by themselves about half a second after a card settles on screen, and stop when you swipe away. Sound is off every time the app opens. Tap a video to turn sound on; it stays on for the rest of that visit, and another tap mutes it again. Press and hold a video to pause it until you let go. A web page cannot read the phone's silent switch or volume buttons, so those do not change anything. The in-card player has no scrubber; "YouTube ↗" opens the full player. Shorts fill the whole card with the caption over the bottom of the video. Podcasts still need a tap. With `"youtubeAccount": true` in `public/config.json` videos play through youtube.com, so someone signed in to YouTube in the same browser gets their Premium benefits and the watch is added to their YouTube history; set it to `false` for the no-cookie player. Set `"autoplay": false` in `public/config.json` to go back to tap-to-play.
 
+## YouTube likes
+
+With a Google client ID in `public/config.json` (`googleClientId`), Settings → YouTube has a Connect button. Once connected, upvoting a video card likes that video on your YouTube account, and taking the upvote off removes the like. Videos you had already upvoted are sent when you connect. Downvotes, articles and podcasts are not sent anywhere.
+
+Google's sign-in lasts about an hour and is kept in memory only. After that, your next upvote on a video opens a Google window for a moment. If that window is closed or there is no connection, the vote is kept and the like waits (Settings shows how many are waiting, with a Send now button). Disconnect withdraws the permission.
+
+Watch history is separate and needs no setup beyond being signed in to youtube.com in the same browser: with `"youtubeAccount": true` the videos play through YouTube's own player, which records the watch the way any embedded video does. YouTube has no way for an app to add to watch history directly.
+
+To get a client ID (free, about ten minutes, once):
+
+1. Go to https://console.cloud.google.com, create a project, and under APIs & Services → Library enable **YouTube Data API v3**.
+2. APIs & Services → OAuth consent screen (Google Auth Platform): audience **External**, leave it in **Testing**, and add your own Google address as a test user.
+3. Clients → Create client → **Web application**. Under Authorised JavaScript origins add `https://<your-username>.github.io` (and `http://localhost:4173` to use it on the laptop). No redirect URI is needed.
+4. Copy the client ID (it ends `.apps.googleusercontent.com`) into `googleClientId` and push. It is an identifier, not a secret; never put the client *secret* in this repository.
+
+Things to expect: Google shows an "app isn't verified" screen the first time (Advanced → continue), and the permission it asks for is the broad "manage your YouTube account", because YouTube has no narrower one for likes. Pit Stop only ever calls the like endpoint. While the project is in Testing, Google may ask you to approve again every week or so, and anyone else using your copy must be added as a test user; a friend with their own fork makes their own client ID. The free daily quota covers about 200 likes.
+
 ## Categories
 
 Fourteen categories are defined in `sources.json`:

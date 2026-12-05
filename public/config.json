@@ -4,6 +4,8 @@
   "endless": true,
   "autoplay": true,
   "youtubeAccount": true,
+  "_googleClientId": "Optional. A Google OAuth client ID (Web application). When set, Settings shows Connect YouTube and upvotes on videos become likes on YouTube. See the README.",
+  "googleClientId": "",
   "deckSize": 30,
   "allowanceMinutes": 180,
   "searchMinutes": 10,

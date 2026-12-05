@@ -230,6 +230,108 @@ function toggleFollow(id) {
 }
 
 const iconBtn = (cls, label, svg, onclick) => h('button', { class: 'icon ' + cls, 'aria-label': label, html: svg, onclick });
+// ---------- YouTube: an upvote here becomes a like on your YouTube account ----------
+// Needs "googleClientId" in config.json. The Google sign-in token lives in memory only (about an hour);
+// likes that could not be sent wait in state.ytQueue and go out the next time a token is available.
+const YT_SCOPE = 'https://www.googleapis.com/auth/youtube.force-ssl';
+const yt = { token: null, exp: 0, client: null, gis: null, busy: false, quiet: 0, res: null, rej: null };
+const ytOn = () => !!cfg.googleClientId && !!state.ytLinked;
+const ytWaiting = () => Object.keys(state.ytQueue || {}).length;
+function loadGis() {
+  return yt.gis ||= new Promise((res, rej) => {
+    const s = h('script', { src: 'https://accounts.google.com/gsi/client', async: '' });
+    s.onload = res; s.onerror = () => { yt.gis = null; rej(new Error('offline')); };
+    document.head.append(s);
+  });
+}
+async function ytAuth() { // opens a Google window, so it must start from a tap
+  await loadGis();
+  yt.client ||= google.accounts.oauth2.initTokenClient({
+    client_id: cfg.googleClientId, scope: YT_SCOPE,
+    callback: (r) => {
+      if (r.access_token && google.accounts.oauth2.hasGrantedAllScopes(r, YT_SCOPE)) {
+        yt.token = r.access_token; yt.exp = Date.now() + ((+r.expires_in || 3600) - 60) * 1000; yt.res?.();
+      } else yt.rej?.(new Error(r.error || 'denied'));
+    },
+    error_callback: (e) => yt.rej?.(new Error(e?.type || 'closed')),
+  });
+  return new Promise((res, rej) => { yt.res = res; yt.rej = rej; yt.client.requestAccessToken({ prompt: '' }); });
+}
+function ytVote(it, was, now) {
+  if (!ytOn() || !it.videoId || was === now) return;
+  const q = state.ytQueue ||= {};
+  if (now === 1) q[it.videoId] = 'like';
+  else if (was === 1) { if (state.ytLiked?.[it.videoId]) q[it.videoId] = 'none'; else delete q[it.videoId]; }
+  else return;
+  save(); ytFlush(true);
+}
+async function ytFlush(fromTap) {
+  const q = state.ytQueue ||= {};
+  if (yt.busy || !ytWaiting()) return;
+  yt.busy = true;
+  let sent = 0, stop = '';
+  try {
+    if (!(yt.token && Date.now() < yt.exp)) {
+      if (!fromTap || Date.now() < yt.quiet) return; // no token, and not the moment to ask for one
+      try { await ytAuth(); } catch { yt.quiet = Date.now() + 10 * 60000; stop = 'Saved here. It goes to YouTube next time you sign in.'; return; }
+    }
+    for (const [vid, rating] of Object.entries(q)) {
+      let r, why = '';
+      try { r = await fetch(`https://www.googleapis.com/youtube/v3/videos/rate?id=${encodeURIComponent(vid)}&rating=${rating}`, { method: 'POST', headers: { Authorization: `Bearer ${yt.token}` } }); }
+      catch { stop = 'No connection. Likes will go to YouTube later.'; break; }
+      if (r.status === 401) { yt.token = null; stop = 'YouTube sign-in ran out. Likes will go next time.'; break; }
+      if (!r.ok) { try { why = (await r.json()).error?.errors?.[0]?.reason || ''; } catch {} }
+      if (/quota|rateLimit/i.test(why)) { stop = "YouTube's daily limit is used up. The rest go tomorrow."; break; }
+      if (/accessNotConfigured|insufficientPermissions/.test(why)) { stop = 'The Google project is not set up for YouTube yet.'; break; }
+      if (r.status >= 500) { stop = 'YouTube is not answering. Likes will go later.'; break; }
+      // done, or YouTube refused this one video for good (removed, ratings off): either way it leaves the queue
+      if (q[vid] === rating) delete q[vid];
+      if (r.ok) { sent++; state.ytLiked ||= {}; if (rating === 'like') state.ytLiked[vid] = 1; else delete state.ytLiked[vid]; }
+      save();
+    }
+  } finally {
+    yt.busy = false;
+    if (stop) toast(stop); else if (sent) toast(sent === 1 ? 'Sent to YouTube' : `${sent} sent to YouTube`);
+    if (!$('#settings').hidden && $('#yt-box')) paintYtBox();
+  }
+  if (!stop && sent && ytWaiting()) ytFlush(false); // votes cast while it was sending
+}
+async function ytConnect() {
+  try { await ytAuth(); } catch (e) { toast(e.message === 'offline' ? 'No connection to Google' : 'YouTube was not connected'); return; }
+  state.ytLinked = true;
+  const q = state.ytQueue ||= {};
+  for (const it of feed.items) if (it.videoId && state.votes[it.id]?.v === 1 && !state.ytLiked?.[it.videoId]) q[it.videoId] = 'like'; // upvotes from before
+  save(); paintYtBox(); toast('YouTube connected');
+  ytFlush(false);
+}
+function ytDisconnect() {
+  try { if (yt.token) google.accounts.oauth2.revoke(yt.token, () => {}); } catch {}
+  yt.token = null; state.ytLinked = false; state.ytQueue = {};
+  save(); paintYtBox(); toast('YouTube disconnected');
+}
+function paintYtBox() {
+  const box = $('#yt-box'); if (!box) return;
+  const liked = Object.keys(state.ytLiked || {}).length, waiting = ytWaiting();
+  const live = yt.token && Date.now() < yt.exp;
+  box.replaceChildren(...(!cfg.googleClientId ? [
+    h('p', { class: 'note' }, 'Not set up. To send your upvotes to YouTube as likes, add a Google client ID to config.json (the README has the steps).'),
+  ] : !state.ytLinked ? [
+    h('p', { class: 'note' }, 'Connect your YouTube account and every video you upvote here gets a like on YouTube, including the ones you have already upvoted. Downvotes stay in Pit Stop.'),
+    h('button', { class: 'pill on', onclick: ytConnect }, 'Connect YouTube'),
+  ] : [
+    h('p', { class: 'limits' }, 'Connected', h('br'), h('span', {}, `${num(liked)} ${liked === 1 ? 'like' : 'likes'} sent${waiting ? `, ${num(waiting)} waiting` : ''}`)),
+    h('p', { class: 'note', style: 'margin-top:10px' }, live ? 'Upvotes on videos go to YouTube straight away.' : 'Google signs you out after about an hour. Your next upvote on a video opens a Google window for a moment to sign back in.'),
+    h('div', { style: 'display:flex;gap:8px;flex-wrap:wrap' },
+      (waiting > 0 || !live) && h('button', { class: 'pill on', onclick: async () => { if (ytWaiting()) { yt.quiet = 0; ytFlush(true); } else { try { await ytAuth(); } catch {} paintYtBox(); } } }, waiting ? 'Send now' : 'Sign back in'),
+      h('button', { class: 'pill', onclick: ytDisconnect }, 'Disconnect')),
+  ]).filter(Boolean));
+}
+function ytBox() {
+  const box = h('div', { id: 'yt-box' });
+  queueMicrotask(paintYtBox);
+  return box;
+}
+
 function voteButtons(it) {
   const up = iconBtn('up', 'Upvote', ICON.up, () => set(1));
   const down = iconBtn('down', 'Downvote', ICON.down, () => set(-1));
@@ -239,8 +341,10 @@ function voteButtons(it) {
     down.classList.toggle('on', v === -1); down.setAttribute('aria-pressed', v === -1);
   };
   const set = (v) => {
-    if (state.votes[it.id]?.v === v) delete state.votes[it.id]; else state.votes[it.id] = { v, s: it.sourceId, t: dayOf() };
+    const was = state.votes[it.id]?.v || 0;
+    if (was === v) delete state.votes[it.id]; else state.votes[it.id] = { v, s: it.sourceId, t: dayOf() };
     save(); paint();
+    ytVote(it, was, state.votes[it.id]?.v || 0);
   };
   paint();
   return [up, down];
@@ -713,6 +817,8 @@ function renderSettings() {
     taste && h('h3', {}, 'Taste profile'),
     taste && h('button', { class: 'link-row', onclick: () => { el.hidden = true; renderStory(); } },
       h('span', {}, 'Your Instagram, distilled', h('small', {}, `${num(taste.likes)} likes and ${num(taste.saves)} saves, imported ${ago(taste.generatedAt)}`)), h('span', { class: 'chev' }, '›')),
+    h('h3', {}, 'YouTube'),
+    ytBox(),
     h('h3', {}, 'Limits'),
     h('p', { class: 'limits' }, cfg.endless ? 'No card limit' : `${cfg.deckSize} cards a day`, h('br'), limitText = h('span', {}, `${span(allowanceMin())} a day`)),
     cfg.testMode && limitSlider(),
@@ -905,6 +1011,7 @@ async function boot() {
   if (state.mixReset) { delete state.mixReset; save(); rebuildUnseen(); }
   if (taste && !locked && state.tasteSeen !== taste.generatedAt) renderStory(); // shown once per import
   setInterval(tick, 1000);
+  if (ytOn()) loadGis().catch(() => {});
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {}); // lets Chrome install it as a full app
   addEventListener('pagehide', save);
   document.addEventListener('visibilitychange', () => { last = Date.now(); save(); });
