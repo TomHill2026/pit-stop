@@ -714,6 +714,8 @@ function card(it, i, n) {
       save(); toast(`Hidden: ${it.via}. Undo in Settings.`); rebuildUnseen();
     } }, `Hide everything from ${it.via}`),
     it.doc && h('a', { class: 'doc', href: it.doc, target: '_blank', rel: 'noopener noreferrer' }, 'Source document ↗', h('span', {}, hostOf(it.doc))));
+  // A Short shows one quiet line under the video; a tap on that line opens the rest (category, full title, follow) and a second tap folds it away.
+  if (it.type === 'short') text.onclick = (e) => { if (!e.target.closest('button, a')) e.currentTarget.parentElement.classList.toggle('open'); };
   return h('section', { class: `card card--${it.type}`, 'data-i': i },
     isVid ? videoMedia(it) : it.image && h('div', { class: 'media' }, img(it.image)),
     text,
