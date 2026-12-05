@@ -79,6 +79,13 @@ test('applyScores copies ratings, and only clean text for the ones good enough t
   assert.equal(items[2].score, undefined);
   assert.equal(items[3].why, undefined); assert.equal(items[3].points, undefined);
 });
+test('applyScores copies clean tags, and leaves no rating behind once the ratings are private', () => {
+  const items = [{ id: 'a', score: 8, why: 'An older reason that was public', tags: ['old'] }, { id: 'b', score: 4 }];
+  const n = applyScores(items, { tags: { a: ['how-to', 'pricing', 'Bad Tag', '<b>', 42, 'client work', 'tax', 'one too many'], b: 'nope' } });
+  assert.equal(n, 0);
+  assert.deepEqual(items[0], { id: 'a', tags: ['how-to', 'pricing', 'client work', 'tax'] });
+  assert.deepEqual(items[1], { id: 'b' });
+});
 
 test('topicList accepts only well-formed topics', () => {
   const ok = { id: 'topic-x', name: 'X topic', category: 'topics', type: 'topic', query: 'x topic' };

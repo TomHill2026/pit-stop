@@ -311,12 +311,16 @@ export function lean(it) {
 }
 // Text written by the scorer is shown in the app, so it is cleaned again here: one line, no links, no markup.
 const plain = (t, max) => String(t ?? '').replace(/\b(?:https?:\/\/|www\.)\S+/gi, '').replace(/[<>]/g, '').replace(/\s+/g, ' ').trim().slice(0, max);
+// Tags say what kind of piece an item is and what it is about. Once the phone reads its ratings from the private backup,
+// the tags are the only thing left in the public file, and items carry no score, reason or takeaways here.
+const tagList = (x) => (Array.isArray(x) ? x : []).filter((t) => typeof t === 'string' && /^[a-z0-9][a-z0-9 &+-]{1,23}$/.test(t)).slice(0, 4);
 export function applyScores(items, data = {}) {
-  const { scores = {}, why = {}, points = {} } = data;
+  const { scores = {}, why = {}, points = {}, tags = {} } = data;
   let scored = 0;
   for (const it of items) {
-    const n = scores[it.id];
-    delete it.why; delete it.points;
+    const n = scores[it.id], t = tagList(tags[it.id]);
+    delete it.why; delete it.points; delete it.score; delete it.tags;
+    if (t.length) it.tags = t;
     if (!Number.isInteger(n) || n < 0 || n > 10) continue;
     it.score = n; scored++;
     const w = typeof why[it.id] === 'string' ? plain(why[it.id], 120) : '';

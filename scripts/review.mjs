@@ -9,7 +9,7 @@
 //   node scripts/review.mjs --force    write a review now even if the last one is less than a week old
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { run, gh, phoneState, focusList, line } from './score.mjs';
+import { run, gh, phoneState, focusList, line, privateScores } from './score.mjs';
 
 const REPO = process.env.PITSTOP_REPO || 'TomHill2026/pit-stop';
 const SITE = process.env.PITSTOP_SITE || 'https://tomhill2026.github.io/pit-stop';
@@ -136,6 +136,8 @@ export async function main() {
   const phone = await phoneState();
   if (!phone) return log('the phone has not backed up yet, so there is nothing to read');
   const feed = await (await fetch(`${SITE}/feed.json?x=${Date.now()}`)).json();
+  const mine = await privateScores(); // once the ratings are private the published feed no longer carries them
+  for (const it of feed.items || []) if (it.score == null && Number.isInteger(mine[it.id])) it.score = mine[it.id];
 
   const sources = await fileOf(REPO, 'sources.json');
   try {
