@@ -235,7 +235,9 @@ async function share(it) {
     try { await navigator.clipboard.writeText(it.url); toast('Link copied'); } catch { toast("Couldn't share this one"); }
   }
 }
-const outLabel = (it) => (it.type === 'article' ? 'Read ↗' : it.type === 'podcast' ? 'Episode ↗' : 'YouTube ↗');
+// Podcasts open a Spotify episode search for the title (the Spotify app takes these links over on a phone); YouTube links open the YouTube app the same way.
+const outHref = (it) => (it.type === 'podcast' ? `https://open.spotify.com/search/${encodeURIComponent(it.title.slice(0, 90))}/episodes` : it.url);
+const outLabel = (it) => (it.type === 'article' ? 'Read ↗' : it.type === 'podcast' ? 'Spotify ↗' : 'YouTube ↗');
 
 function stopMedia(card) {
   const m = card.querySelector('.media');
@@ -312,7 +314,7 @@ function card(it, i, n) {
       h('div', { class: 'actions' },
         ...voteButtons(it), h('span', { class: 'gap' }), saveButton(it),
         iconBtn('share', 'Share link', ICON.share, () => share(it)),
-        h('a', { class: 'pill out', href: it.url, target: '_blank', rel: 'noopener noreferrer' }, outLabel(it)))),
+        h('a', { class: 'pill out', href: outHref(it), target: '_blank', rel: 'noopener noreferrer' }, outLabel(it)))),
     h('div', { class: 'count' }, n ? `${i + 1} / ${n}` : `${i + 1}`));
 }
 function endCard(n) {
@@ -629,7 +631,7 @@ function renderSaved() {
     h('a', { class: 'title', href: it.url, target: '_blank', rel: 'noopener noreferrer' }, it.title),
     h('div', { class: 'by' }, `${srcOf(it.sourceId).name}  ·  saved ${ago(it.savedAt)}`),
     h('div', { class: 'actions' },
-      h('a', { class: 'pill out', href: it.url, target: '_blank', rel: 'noopener noreferrer' }, outLabel(it)),
+      h('a', { class: 'pill out', href: outHref(it), target: '_blank', rel: 'noopener noreferrer' }, outLabel(it)),
       iconBtn('share', 'Share link', ICON.share, () => share(it)),
       h('span', { class: 'gap' }),
       h('button', { class: 'pill', onclick: () => { state.saved = state.saved.filter((x) => x.id !== it.id); save(); paintSavedBtn(); renderSaved(); renderFeed(); } }, 'Remove')));
