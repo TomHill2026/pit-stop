@@ -1,4 +1,4 @@
 {
-  "_help": "Optional. The fetcher pulls news on each phrase in topics. Replace these with your own; keep private details out, this file is public.",
-  "topics": ["B2B cold outreach", "consulting retainer pricing", "event sponsorship deals", "negotiation skills", "dividend income investing", "Poland property market", "off-grid homestead", "difficult conversations"]
+  "_help": "Optional. The fetcher pulls news on each phrase in topics and files it under Your topics. Keep private details out; this file is public.",
+  "topics": []
 }

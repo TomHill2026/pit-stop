@@ -30,7 +30,7 @@ Node lives at `~/.local/node/bin/node` on this laptop. Add it to your PATH or us
 ## How the limits work
 
 - The deck is built once per day from followed sources, to the category mix, and then frozen. Mix and follow changes rebuild only the cards not yet reached that day; the total never grows. Votes take effect whenever a deck is built.
-- Time counts while the app is on screen, or while a podcast is playing. At 100% the feed locks until local midnight.
+- Time counts while the app is on screen, or while a podcast is playing. A set from the Flow category playing while the app is in the background does not count. At 100% the feed locks until local midnight.
 - State (mix, follows, today's deck, time used) is in the browser's localStorage.
 
 ## On your phone (same Wi-Fi)
@@ -114,6 +114,23 @@ Videos start by themselves about half a second after a card settles on screen, a
 
 ## Categories
 
-Fourteen categories are defined in `sources.json`. `mypicks` ("My picks") ships empty: add your own feeds to it and give it a share in Settings → Daily mix. Changing the category list means bumping `mixVersion` in `public/config.json`, which resets everyone's mix to `defaultMix`.
+Fourteen categories are defined in `sources.json`:
+
+| id | What it holds |
+| --- | --- |
+| `clients` | Selling, pricing, negotiation, consulting, and the events and sponsorship trade |
+| `owner` | Company structure, investing, hiring, how businesses are built |
+| `bodymind` | Mobility and back strength, meditation, sleep, focus |
+| `hands` | Wood, metal, pottery, drawing, instruments, music production |
+| `fuel` | Underdogs, builders, smart people doing hard things |
+| `world` | A short list of geopolitics, rights, money and investigations sources, plus topics on where to live and earn |
+| `worldmore` | The rest of the news sources; 0% by default |
+| `selfreliance` | Growing food, off-grid, homesteading |
+| `flow` | DJ sets to work to |
+| `comedy`, `motorsport`, `sport` | Fun |
+| `topics` | News pulled in on phrases you add |
+| `mypicks` | Empty: add your own feeds |
+
+A topic source can sit in any category: give its line in `sources.json` the category it belongs to. Changing the category list means bumping `mixVersion` in `public/config.json`, which resets everyone's mix to `defaultMix`; the app maps the older ids (`business`, `finance`, `news` and so on) to the new ones.
 
 Article cards show a "Source document" link when the article itself links to an official site (legislation, courts, central banks, regulators). It is the first such link found, so treat it as a pointer, not a guarantee that it is the document the story is about.

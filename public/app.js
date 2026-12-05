@@ -93,6 +93,14 @@ function moodFactor(catId) {
   return Math.exp(2.2 * m * e);
 }
 // Insta ↔ Pit Stop slider: 1 = your Pit Stop mix as set, 0 = the category shares of your Instagram likes (taste.json).
+// Category ids used before the categories were rebuilt, so older profiles and Instagram imports still land in the right place.
+const OLD_IDS = { geopolitics: 'world', rights: 'world', money: 'world', investigations: 'world', news: 'world', business: 'clients', finance: 'owner', selfdev: 'bodymind', making: 'hands' };
+function remapMix(m) {
+  if (!m || typeof m !== 'object') return m;
+  const out = {};
+  for (const [k, v] of Object.entries(m)) { const id = OLD_IDS[k] || k; out[id] = (out[id] || 0) + (Number(v) || 0); }
+  return out;
+}
 const instaMix = () => state.oldMix || taste?.mixFromLikes || cfg.instaMix; // old you: pasted profile, else the Instagram import, else config
 function blendedMix() {
   const b = instaMix() ? (state.blend ?? 1) : 1;
@@ -299,6 +307,7 @@ function videoMedia(it) {
 }
 function podcastPlayer(it) {
   const audio = h('audio', { preload: 'none', src: it.audio });
+  audio._free = srcOf(it.sourceId).category === 'flow'; // a set playing behind your work is not feed time
   const btn = h('button', { class: 'pp', 'aria-label': 'Play', html: ICON.play });
   const range = h('input', { type: 'range', min: 0, max: 1000, value: 0, 'aria-label': 'Position' });
   const cur = h('span', {}, '0:00'), dur = h('span', {}, it.duration ? clock(it.duration) : '');
@@ -498,7 +507,7 @@ function tick() {
   const now = Date.now(); const dt = Math.min(now - last, 2000); last = now;
   if (state.day.date !== dayOf()) return startDay(); // midnight: new deck, fresh allowance
   if (locked) { $('#lock')._left.textContent = untilMidnight(); return; }
-  if (document.visibilityState !== 'visible' && !playing.size) return;
+  if (document.visibilityState !== 'visible' && ![...playing].some((a) => !a._free)) return; // off screen: only a playing podcast counts, and Flow sets never do
   state.day.usedMs += dt;
   if (!$('#search').hidden) { // search has its own small budget
     state.day.searchMs = (state.day.searchMs || 0) + dt;
@@ -539,6 +548,7 @@ async function interviewPrompt() {
 }
 function cleanMix(m) { // keep known categories and sane numbers only
   if (!m || typeof m !== 'object') return null;
+  m = remapMix(m);
   const out = {};
   for (const c of cats) { const v = Number(m[c.id]); out[c.id] = Number.isFinite(v) ? Math.max(0, Math.min(100, Math.round(v))) : 0; }
   return Object.values(out).some((v) => v > 0) ? out : null;
@@ -851,7 +861,9 @@ async function boot() {
   feed = await get('feed.json').catch(() => ({ items: [], sources: [], categories: [] }));
   sources = feed.sources || []; cats = feed.categories || [];
   taste = await get('taste.json').catch(() => null);
+  if (taste) { taste.mixFromLikes = remapMix(taste.mixFromLikes); taste.mixFromSaves = remapMix(taste.mixFromSaves); }
   load();
+  if (state.oldMix) state.oldMix = remapMix(state.oldMix);
   for (const c of cats) if (!(c.id in state.mix)) state.mix[c.id] = cfg.defaultMix[c.id] ?? 0; // categories added since the mix was saved
   if (state.timerReset !== cfg.timerReset) { if (state.day) state.day.usedMs = 0; state.timerReset = cfg.timerReset; } // one-off reset from config.json
   startDay();

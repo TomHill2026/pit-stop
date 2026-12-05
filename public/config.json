@@ -6,18 +6,49 @@
   "deckSize": 30,
   "allowanceMinutes": 45,
   "searchMinutes": 10,
-  "mixVersion": 2,
+  "mixVersion": 3,
   "_energy": "How stimulating each category is, 0 (easy watching) to 1 (demanding). The mood slider uses this.",
   "energy": {
-    "geopolitics": 0.95, "investigations": 0.9, "rights": 0.85, "money": 0.85, "news": 0.75,
-    "finance": 0.7, "business": 0.65, "selfdev": 0.55, "mypicks": 0.5,
-    "motorsport": 0.4, "sport": 0.35, "topics": 0.5, "comedy": 0.25, "making": 0.15, "selfreliance": 0.1
+    "world": 0.95,
+    "worldmore": 0.95,
+    "clients": 0.8,
+    "owner": 0.75,
+    "topics": 0.7,
+    "fuel": 0.6,
+    "mypicks": 0.5,
+    "motorsport": 0.4,
+    "sport": 0.35,
+    "bodymind": 0.3,
+    "comedy": 0.25,
+    "hands": 0.15,
+    "selfreliance": 0.1,
+    "flow": 0.05
   },
   "_instaMix": "Insta end of the Insta ↔ Pit Stop slider, used when taste.json is not there (for example on the published site).",
-  "instaMix": {"motorsport": 25, "sport": 15, "news": 10, "business": 5, "finance": 5, "selfdev": 5, "making": 5, "comedy": 30},
+  "instaMix": {
+    "comedy": 30,
+    "motorsport": 25,
+    "sport": 15,
+    "world": 10,
+    "clients": 5,
+    "owner": 5,
+    "bodymind": 5,
+    "hands": 5
+  },
   "defaultMix": {
-    "geopolitics": 15, "rights": 10, "money": 10, "investigations": 10, "news": 5,
-    "selfreliance": 15, "finance": 5, "business": 5, "selfdev": 5, "making": 5,
-    "motorsport": 5, "sport": 0, "comedy": 10, "topics": 10, "mypicks": 0
+    "clients": 15,
+    "owner": 10,
+    "bodymind": 10,
+    "hands": 10,
+    "fuel": 20,
+    "world": 10,
+    "selfreliance": 10,
+    "flow": 5,
+    "comedy": 5,
+    "motorsport": 0,
+    "sport": 0,
+    "topics": 5,
+    "worldmore": 0,
+    "mypicks": 0
   }
 }
