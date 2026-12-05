@@ -1,0 +1,9 @@
+{
+  "name": "pit-stop",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "fetch": "node scripts/fetch.mjs",
+    "start": "node scripts/serve.mjs"
+  }
+}

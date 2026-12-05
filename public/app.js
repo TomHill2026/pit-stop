@@ -1,0 +1,744 @@
+// Pit Stop: a capped, finite daily feed. All state lives in localStorage.
+const KEY = 'pitstop:v1';
+const $ = (s) => document.querySelector(s);
+const pad = (n) => String(n).padStart(2, '0');
+const dayOf = (d = new Date()) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+
+function h(tag, attrs = {}, ...kids) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (v == null || v === false) continue;
+    if (k === 'class') el.className = v;
+    else if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
+    else if (k === 'html') el.innerHTML = v;
+    else el.setAttribute(k, v === true ? '' : v);
+  }
+  for (const kid of kids.flat()) if (kid != null && kid !== false) el.append(kid);
+  return el;
+}
+const ICON = {
+  play: '<svg viewBox="0 0 24 24"><path d="M7 4.5v15a1 1 0 0 0 1.5.86l12.5-7.5a1 1 0 0 0 0-1.72L8.5 3.64A1 1 0 0 0 7 4.5z"/></svg>',
+  pause: '<svg viewBox="0 0 24 24"><rect x="6" y="4" width="4.5" height="16" rx="1"/><rect x="13.5" y="4" width="4.5" height="16" rx="1"/></svg>',
+  up: '<svg viewBox="0 0 24 24"><path d="M12 19V5M5 12l7-7 7 7"/></svg>',
+  down: '<svg viewBox="0 0 24 24"><path d="M12 5v14M5 12l7 7 7-7"/></svg>',
+  save: '<svg viewBox="0 0 24 24"><path d="M6.5 4h11a.5.5 0 0 1 .5.5V20l-6-4-6 4V4.5a.5.5 0 0 1 .5-.5z"/></svg>',
+  share: '<svg viewBox="0 0 24 24"><path d="M12 15V3M8 7l4-4 4 4M5 12v7a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-7"/></svg>',
+  vol: '<svg viewBox="0 0 24 24"><path d="M4 9.5v5h3.5L12 18.5v-13L7.5 9.5zM15.5 9a4 4 0 0 1 0 6M18 6.5a7.5 7.5 0 0 1 0 11"/></svg>',
+  mute: '<svg viewBox="0 0 24 24"><path d="M4 9.5v5h3.5L12 18.5v-13L7.5 9.5zM16 9.5l5 5M21 9.5l-5 5"/></svg>',
+};
+
+let cfg, feed, state, sources, cats, taste;
+let locked = false;
+const playing = new Set(); // audio elements currently playing
+
+// ---------- state ----------
+function load() {
+  let s = {};
+  try { s = JSON.parse(localStorage.getItem(KEY)) || {}; } catch { /* fresh start */ }
+  state = { mix: { ...cfg.defaultMix }, unfollowed: [], seen: {}, votes: {}, saved: [], day: null, mood: 0.5, ...s };
+  if (state.mixVersion !== cfg.mixVersion) { // the category list changed: start from the new default mix
+    state.mix = { ...cfg.defaultMix }; state.mixVersion = cfg.mixVersion; state.mixReset = true;
+  }
+}
+const save = () => localStorage.setItem(KEY, JSON.stringify(state));
+const follows = (id) => !state.unfollowed.includes(id);
+// In test mode the daily limit can be set in Settings (state.allowance); otherwise config.json decides.
+const allowanceMin = () => (cfg.testMode && state.allowance) || cfg.allowanceMinutes;
+const allowanceMs = () => allowanceMin() * 60000;
+
+// Your algorithm: each source's score is its upvotes minus its downvotes.
+function sourceScores() {
+  const out = {};
+  for (const v of Object.values(state.votes)) out[v.s] = (out[v.s] || 0) + v.v;
+  return out;
+}
+// Score -> how often a source is picked within its category. +2 doubles it, -2 halves it, capped at 4x either way.
+const weightOf = (score = 0) => 2 ** (Math.max(-4, Math.min(4, score)) / 2);
+
+// ---------- deck ----------
+function rng(seedStr) {
+  let a = 2166136261;
+  for (const c of seedStr) a = Math.imul(a ^ c.charCodeAt(0), 16777619);
+  return () => { a |= 0; a = (a + 0x6d2b79f5) | 0; let t = Math.imul(a ^ (a >>> 15), 1 | a); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+}
+function shuffle(arr, rand) {
+  for (let i = arr.length - 1; i > 0; i--) { const j = Math.floor(rand() * (i + 1)); [arr[i], arr[j]] = [arr[j], arr[i]]; }
+  return arr;
+}
+// Mood slider: 0 = wind down, 0.5 = neutral (your mix as set), 1 = switch on.
+// Each category has an energy score in config.json; the slider multiplies its share up or down by up to about 7x.
+function moodFactor(catId) {
+  const m = ((state.mood ?? 0.5) - 0.5) * 2, e = ((cfg.energy?.[catId] ?? 0.5) - 0.5) * 2;
+  return Math.exp(2.2 * m * e);
+}
+// Insta ↔ Pit Stop slider: 1 = your Pit Stop mix as set, 0 = the category shares of your Instagram likes (taste.json).
+const instaMix = () => taste?.mixFromLikes || cfg.instaMix;
+function blendedMix() {
+  const b = instaMix() ? (state.blend ?? 1) : 1;
+  if (b >= 1) return state.mix;
+  const norm = (m) => { const t = cats.reduce((a, c) => a + (m[c.id] || 0), 0) || 1; return (id) => (m[id] || 0) / t; };
+  const mine = norm(state.mix), insta = norm(instaMix());
+  return Object.fromEntries(cats.map((c) => [c.id, 100 * (b * mine(c.id) + (1 - b) * insta(c.id))]));
+}
+function buildDeck(seed, size = cfg.deckSize, reuse = false) {
+  const rand = rng(seed);
+  const mix = blendedMix();
+  const share = Object.fromEntries(cats.map((c) => [c.id, (mix[c.id] || 0) * moodFactor(c.id)]));
+  const catOf = Object.fromEntries(sources.map((s) => [s.id, s.category]));
+  const pool = feed.items.filter((i) => catOf[i.sourceId] && follows(i.sourceId) && !state.seen[i.id]);
+
+  // Quotas by largest remainder, from the mix (scaled to 100).
+  const active = cats.filter((c) => share[c.id] > 0);
+  const total = active.reduce((a, c) => a + share[c.id], 0) || 1;
+  const quota = active.map((c) => { const exact = (share[c.id] / total) * size; return { id: c.id, n: Math.floor(exact), rem: exact % 1 }; });
+  let spare = size - quota.reduce((a, q) => a + q.n, 0);
+  for (const q of [...quota].sort((a, b) => b.rem - a.rem)) { if (spare-- <= 0) break; q.n++; }
+
+  // Within a category: newest first from each source. Which source goes next is a weighted draw:
+  // upvoted sources come up more, downvoted ones less, and every pick makes a repeat less likely.
+  const scores = sourceScores();
+  const lists = {};
+  for (const q of quota) {
+    const bySource = new Map();
+    for (const it of pool) if (catOf[it.sourceId] === q.id) (bySource.get(it.sourceId) || bySource.set(it.sourceId, []).get(it.sourceId)).push(it);
+    const queues = [...bySource.entries()].map(([id, items]) => ({ items, w: weightOf(scores[id]), taken: 0 }));
+    const out = [];
+    while (out.length < size) {
+      const live = queues.filter((x) => x.items.length);
+      if (!live.length) break;
+      const share = live.map((x) => x.w / (1 + x.taken));
+      let r = rand() * share.reduce((a, b) => a + b, 0), k = 0;
+      while (k < live.length - 1 && (r -= share[k]) > 0) k++;
+      out.push(live[k].items.shift()); live[k].taken++;
+    }
+    if (reuse && out.length < q.n) { // test mode: top a short category up with cards already shown
+      const have = new Set(out.map((it) => it.id));
+      out.push(...shuffle(feed.items.filter((i) => catOf[i.sourceId] === q.id && follows(i.sourceId) && state.seen[i.id] && !have.has(i.id)), rand));
+    }
+    lists[q.id] = out;
+  }
+  const deck = [];
+  for (const q of quota) deck.push(...lists[q.id].splice(0, q.n));
+  // A category that ran short hands its slots to the others, largest share first.
+  const order = [...quota].sort((a, b) => share[b.id] - share[a.id]);
+  while (deck.length < size && order.some((q) => lists[q.id].length)) {
+    for (const q of order) { if (deck.length >= size) break; if (lists[q.id].length) deck.push(lists[q.id].shift()); }
+  }
+  shuffle(deck, rand);
+  for (let i = 1; i < deck.length; i++) { // avoid the same source twice in a row
+    if (deck[i].sourceId !== deck[i - 1].sourceId) continue;
+    const j = deck.findIndex((d, k) => k > i && d.sourceId !== deck[i - 1].sourceId && (k + 1 >= deck.length || deck[k + 1].sourceId !== deck[i].sourceId));
+    if (j > 0) [deck[i], deck[j]] = [deck[j], deck[i]];
+  }
+  return deck;
+}
+function ensureDay() {
+  const date = dayOf();
+  if (state.day?.date === date) return;
+  const limit = Date.now() - 60 * 864e5; // forget what was shown more than 60 days ago
+  for (const [id, d] of Object.entries(state.seen)) if (Date.parse(d) < limit) delete state.seen[id];
+  const deck = buildDeck(date);
+  for (const it of deck) state.seen[it.id] = date;
+  state.day = { date, deck, pos: 0, max: 0, size: deck.length, usedMs: 0 };
+  save();
+}
+
+// Settings changed mid-day: keep every card already reached, rebuild only the ones after it.
+// The total never grows, and the same settings always give the same cards, so this can't be used as a refresh.
+function rebuildUnseen() {
+  const d = state.day;
+  if (!d || locked) return;
+  const reached = Math.max(d.max ?? 0, d.pos);
+  if (reached >= d.deck.length) return; // deck already finished
+  const kept = d.deck.slice(0, reached + 1);
+  const total = cfg.endless ? kept.length + cfg.deckSize : (d.size ?? d.deck.length); // endless: just the next batch
+  if (kept.length >= total) return;
+  for (const it of d.deck.slice(kept.length)) delete state.seen[it.id];
+  const rest = buildDeck(`${d.date}:${kept.length}:${Math.round((state.mood ?? 0.5) * 20)}:${Math.round((state.blend ?? 1) * 20)}`, total - kept.length, !!cfg.testMode);
+  for (const it of rest) state.seen[it.id] = d.date;
+  d.deck = [...kept, ...rest]; d.size = d.deck.length; d.exhausted = false;
+  save(); renderFeed();
+}
+
+// ---------- cards ----------
+const ago = (iso) => {
+  const m = (Date.now() - Date.parse(iso)) / 60000;
+  if (!Number.isFinite(m)) return '';
+  if (m < 60) return `${Math.max(1, Math.round(m))}m ago`;
+  if (m < 1440) return `${Math.round(m / 60)}h ago`;
+  if (m < 43200) return `${Math.round(m / 1440)}d ago`;
+  return new Date(iso).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
+};
+const clock = (s) => { s = Math.max(0, Math.floor(s || 0)); const hh = Math.floor(s / 3600); return (hh ? hh + ':' + pad(Math.floor(s / 60) % 60) : Math.floor(s / 60)) + ':' + pad(s % 60); };
+const hostOf = (u) => { try { return new URL(u).hostname.replace(/^www\./, ''); } catch { return ''; } };
+const srcOf = (id) => sources.find((s) => s.id === id) || { id, name: id, category: '' };
+const catName = (id) => cats.find((c) => c.id === id)?.name || id;
+const img = (src, fallback) => h('img', { src, alt: '', loading: 'lazy', referrerpolicy: 'no-referrer',
+  onerror: (e) => { if (fallback && e.target.src !== fallback) e.target.src = fallback; else e.target.closest('.media')?.classList.add('noimg'); } });
+
+function followPill(sourceId) {
+  const b = h('button', { class: 'pill follow', 'data-src': sourceId, onclick: () => toggleFollow(sourceId) });
+  paintFollow(b);
+  return b;
+}
+function paintFollow(b) {
+  const on = follows(b.dataset.src);
+  b.classList.toggle('on', on);
+  b.textContent = on ? 'Following' : 'Follow';
+  b.setAttribute('aria-pressed', on);
+}
+function toggleFollow(id) {
+  state.unfollowed = follows(id) ? [...state.unfollowed, id] : state.unfollowed.filter((x) => x !== id);
+  save();
+  document.querySelectorAll(`.follow[data-src="${id}"]`).forEach(paintFollow);
+  if ($('#settings').hidden) rebuildUnseen(); // from a card: reshape the rest of today straight away
+}
+
+const iconBtn = (cls, label, svg, onclick) => h('button', { class: 'icon ' + cls, 'aria-label': label, html: svg, onclick });
+function voteButtons(it) {
+  const up = iconBtn('up', 'Upvote', ICON.up, () => set(1));
+  const down = iconBtn('down', 'Downvote', ICON.down, () => set(-1));
+  const paint = () => {
+    const v = state.votes[it.id]?.v || 0;
+    up.classList.toggle('on', v === 1); up.setAttribute('aria-pressed', v === 1);
+    down.classList.toggle('on', v === -1); down.setAttribute('aria-pressed', v === -1);
+  };
+  const set = (v) => {
+    if (state.votes[it.id]?.v === v) delete state.votes[it.id]; else state.votes[it.id] = { v, s: it.sourceId, t: dayOf() };
+    save(); paint();
+  };
+  paint();
+  return [up, down];
+}
+const isSaved = (id) => state.saved.some((x) => x.id === id);
+function saveButton(it) {
+  const b = iconBtn('save', 'Save for later', ICON.save, () => {
+    state.saved = isSaved(it.id) ? state.saved.filter((x) => x.id !== it.id) : [{ ...it, savedAt: new Date().toISOString() }, ...state.saved];
+    save(); paint(); paintSavedBtn();
+  });
+  const paint = () => { const on = isSaved(it.id); b.classList.toggle('on', on); b.setAttribute('aria-pressed', on); };
+  paint();
+  return b;
+}
+const paintSavedBtn = () => $('#saved-btn').classList.toggle('has', state.saved.length > 0);
+let toastTimer;
+function toast(msg) {
+  const t = $('#toast'); t.textContent = msg; t.classList.add('show');
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => t.classList.remove('show'), 1800);
+}
+async function share(it) {
+  try {
+    if (navigator.share) await navigator.share({ title: it.title, url: it.url });
+    else { await navigator.clipboard.writeText(it.url); toast('Link copied'); }
+  } catch (e) {
+    if (e.name === 'AbortError') return; // share sheet dismissed
+    try { await navigator.clipboard.writeText(it.url); toast('Link copied'); } catch { toast("Couldn't share this one"); }
+  }
+}
+const outLabel = (it) => (it.type === 'article' ? 'Read ↗' : it.type === 'podcast' ? 'Episode ↗' : 'YouTube ↗');
+
+function stopMedia(card) {
+  const m = card.querySelector('.media');
+  if (m?._restore) m._restore();
+  card.querySelector('audio')?.pause();
+}
+function videoMedia(it) {
+  const m = h('div', { class: 'media' });
+  const short = it.type === 'short';
+  const thumb = () => {
+    m.replaceChildren(
+      img(short ? `https://i.ytimg.com/vi/${it.videoId}/oardefault.jpg` : (it.image || `https://i.ytimg.com/vi/${it.videoId}/hqdefault.jpg`), `https://i.ytimg.com/vi/${it.videoId}/hqdefault.jpg`),
+      h('button', { class: 'play', 'aria-label': 'Play video', html: ICON.play, onclick: start }));
+    m._restore = null;
+  };
+  const start = () => {
+    document.querySelectorAll('.card').forEach((c) => c !== m.closest('.card') && stopMedia(c));
+    // Browsers only let a video start with sound after you have tapped the page; before that it starts muted.
+    const loud = !!state.sound && navigator.userActivation?.hasBeenActive !== false;
+    const frame = h('iframe', {
+      src: `https://www.youtube-nocookie.com/embed/${it.videoId}?autoplay=1&playsinline=1&rel=0&enablejsapi=1&mute=${loud ? 0 : 1}`,
+      allow: 'autoplay; encrypted-media; picture-in-picture; fullscreen', allowfullscreen: true,
+      referrerpolicy: 'strict-origin-when-cross-origin', title: it.title,
+    });
+    let on = loud;
+    const snd = iconBtn('snd', on ? 'Mute' : 'Turn sound on', on ? ICON.vol : ICON.mute, () => {
+      on = !on; state.sound = on; save();
+      frame.contentWindow?.postMessage(JSON.stringify({ event: 'command', func: on ? 'unMute' : 'mute', args: [] }), '*');
+      snd.innerHTML = on ? ICON.vol : ICON.mute; snd.setAttribute('aria-label', on ? 'Mute' : 'Turn sound on');
+    });
+    m.replaceChildren(frame, snd);
+    m._restore = thumb;
+  };
+  m._start = start;
+  thumb();
+  return m;
+}
+function podcastPlayer(it) {
+  const audio = h('audio', { preload: 'none', src: it.audio });
+  const btn = h('button', { class: 'pp', 'aria-label': 'Play', html: ICON.play });
+  const range = h('input', { type: 'range', min: 0, max: 1000, value: 0, 'aria-label': 'Position' });
+  const cur = h('span', {}, '0:00'), dur = h('span', {}, it.duration ? clock(it.duration) : '');
+  const length = () => (Number.isFinite(audio.duration) && audio.duration) || it.duration || 0;
+  btn.onclick = () => {
+    if (!audio.paused) return audio.pause();
+    document.querySelectorAll('.card').forEach((c) => c !== btn.closest('.card') && stopMedia(c));
+    audio.play().catch(() => {});
+  };
+  audio.onplay = () => { playing.add(audio); btn.innerHTML = ICON.pause; };
+  audio.onpause = audio.onended = () => { playing.delete(audio); btn.innerHTML = ICON.play; };
+  audio.ontimeupdate = () => {
+    const d = length(); cur.textContent = clock(audio.currentTime); if (d) dur.textContent = clock(d);
+    if (!range.matches(':active')) { range.value = d ? (audio.currentTime / d) * 1000 : 0; range.style.setProperty('--v', range.value / 10 + '%'); }
+  };
+  range.oninput = () => { const d = length(); range.style.setProperty('--v', range.value / 10 + '%'); if (d) audio.currentTime = (range.value / 1000) * d; };
+  return h('div', { class: 'player' }, audio, btn, h('div', { class: 'track' }, range, h('div', { class: 'time' }, cur, dur)));
+}
+function card(it, i, n) {
+  const s = srcOf(it.sourceId);
+  const kind = { video: 'Video', short: 'Short', article: 'Article', podcast: 'Podcast' }[it.type];
+  const isVid = it.type === 'video' || it.type === 'short';
+  const text = h('div', {},
+    h('div', { class: 'meta' }, `${catName(s.category)}  ·  ${kind}`),
+    h('h2', {}, it.title),
+    it.type !== 'short' && it.excerpt && h('p', { class: 'excerpt' }, it.excerpt),
+    it.doc && h('a', { class: 'doc', href: it.doc, target: '_blank', rel: 'noopener noreferrer' }, 'Source document ↗', h('span', {}, hostOf(it.doc))));
+  return h('section', { class: `card card--${it.type}`, 'data-i': i },
+    isVid ? videoMedia(it) : it.image && h('div', { class: 'media' }, img(it.image)),
+    text,
+    it.type === 'podcast' && podcastPlayer(it),
+    h('div', { class: 'foot' },
+      h('span', { class: 'src' }, it.via ? `${it.via}` : s.name, h('span', {}, [it.via && `in ${s.name}`, ago(it.published)].filter(Boolean).join('  ·  '))),
+      followPill(s.id),
+      h('div', { class: 'actions' },
+        ...voteButtons(it), h('span', { class: 'gap' }), saveButton(it),
+        iconBtn('share', 'Share link', ICON.share, () => share(it)),
+        h('a', { class: 'pill out', href: it.url, target: '_blank', rel: 'noopener noreferrer' }, outLabel(it)))),
+    h('div', { class: 'count' }, n ? `${i + 1} / ${n}` : `${i + 1}`));
+}
+function endCard(n) {
+  const sub = h('p', { class: 'sub' });
+  const el = h('section', { class: 'card card--end', 'data-i': n }, h('div', {}, h('div', { class: 'big' }, cfg.endless ? "You're all caught up." : "That's today's deck."), sub));
+  el._paint = () => { sub.innerHTML = `${n} cards in <b>${Math.max(1, Math.round(state.day.usedMs / 60000))} min</b>. ${cfg.endless ? 'More arrives with the next fetch.' : 'The next deck arrives at midnight.'}`; };
+  el._paint();
+  return el;
+}
+
+// Autoplay, Instagram-style: a video starts once its card has settled on screen and stops when it leaves.
+let autoTimer, autoCard;
+const overlayOpen = (cardEl) => !$('#settings').hidden || !$('#story').hidden || (!$('#search').hidden && !cardEl.closest('#search'));
+function autoplaySoon(cardEl) {
+  if (cfg.autoplay === false) return;
+  clearTimeout(autoTimer); autoCard = cardEl;
+  autoTimer = setTimeout(() => { // short pause so flicking past cards does not start each one
+    const m = cardEl.querySelector('.media');
+    if (m?._start && !m._restore && cardEl.isConnected && !locked && !overlayOpen(cardEl) && document.visibilityState === 'visible') m._start();
+  }, 450);
+}
+function leftView(cardEl) { if (autoCard === cardEl) clearTimeout(autoTimer); stopMedia(cardEl); }
+const stopFeedMedia = () => { clearTimeout(autoTimer); document.querySelectorAll('#feed .card').forEach(stopMedia); };
+
+let watcher;
+// Endless mode: when the last few cards come into view, deal another batch to the same mix and add it underneath.
+// Time is the only limit. If nothing unseen is left, an end card appears instead.
+function extendDeck() {
+  const d = state.day;
+  if (locked || d.exhausted) return;
+  const start = d.deck.length;
+  const more = buildDeck(`${d.date}+${start}`, cfg.deckSize, !!cfg.testMode);
+  const feedEl = $('#feed');
+  if (!more.length) {
+    d.exhausted = true; save();
+    const end = endCard(start); feedEl.append(end); watcher?.observe(end);
+    return;
+  }
+  for (const it of more) state.seen[it.id] = d.date;
+  d.deck.push(...more); d.size = d.deck.length; save();
+  const els = more.map((it, i) => card(it, start + i, 0));
+  feedEl.append(...els);
+  els.forEach((el) => watcher?.observe(el));
+}
+function renderFeed() {
+  const feedEl = $('#feed');
+  watcher?.disconnect();
+  const deck = state.day.deck;
+  if (!deck.length) {
+    feedEl.replaceChildren(h('section', { class: 'card card--end' }, h('div', {},
+      h('div', { class: 'big' }, 'Nothing new today.'),
+      h('p', { class: 'sub' }, feed.items.length ? "You've seen everything from the sources you follow." : 'No feed yet. Run the fetcher: node scripts/fetch.mjs'))));
+    return;
+  }
+  const total = cfg.endless ? 0 : deck.length; // endless: no "of 30" on the counter
+  const els = deck.map((it, i) => card(it, i, total));
+  if (!cfg.endless || state.day.exhausted) els.push(endCard(deck.length));
+  feedEl.replaceChildren(...els);
+  feedEl.style.scrollBehavior = 'auto';
+  els[Math.min(state.day.pos, els.length - 1)].scrollIntoView();
+  watcher = new IntersectionObserver((entries) => {
+    for (const e of entries) {
+      if (e.isIntersecting && e.intersectionRatio >= 0.6) {
+        state.day.pos = +e.target.dataset.i; state.day.max = Math.max(state.day.max ?? 0, state.day.pos); save(); e.target._paint?.();
+        if (cfg.endless && state.day.pos >= state.day.deck.length - 5) extendDeck();
+        autoplaySoon(e.target);
+      } else if (!e.isIntersecting) leftView(e.target);
+    }
+  }, { root: feedEl, threshold: [0, 0.6] });
+  els.forEach((el) => watcher.observe(el));
+}
+
+// ---------- time allowance ----------
+const NUDGES = [
+  'Go touch grass.',
+  'Nobody ever said: I wish I had scrolled more.',
+  'The tomatoes will not plant themselves.',
+  'Close this. Build something.',
+  'Call someone you love.',
+  'Ten pages of a real book beats ten more cards.',
+  'Twenty press-ups. Then decide.',
+  'Your future self is watching. Give him something to work with.',
+  'The feed will be here tomorrow. Today will not.',
+  'Go and fix that thing you keep walking past.',
+  'Small daily effort beats big someday plans.',
+  'You came for the signal. You have it. Go.',
+];
+const mixRGB = (a, b, t) => a.map((v, i) => Math.round(v + (b[i] - v) * t));
+function barColour(p) { // green -> yellow at half way -> red at the end
+  const g = [48, 209, 88], y = [255, 214, 10], r = [255, 69, 58];
+  return `rgb(${(p < 0.5 ? mixRGB(g, y, p / 0.5) : mixRGB(y, r, (p - 0.5) / 0.5)).join(',')})`;
+}
+function paintBar() {
+  const used = state.day.usedMs, left = Math.max(0, allowanceMs() - used);
+  const p = Math.min(1, used / allowanceMs());
+  const root = document.documentElement.style, bar = $('#bar');
+  // Last 5%: the bar grows downward, slowly at first, until it covers the whole screen at 100%.
+  const f = p <= 0.95 ? 0 : (p - 0.95) / 0.05;
+  const height = 6 + Math.pow(f, 1.6) * ($('#app').clientHeight - 6);
+  root.setProperty('--bar-h', height.toFixed(1) + 'px');
+  root.setProperty('--p', (p * 100).toFixed(2) + '%');
+  root.setProperty('--bar-c', barColour(p));
+  bar.classList.toggle('final', f > 0);
+  bar.classList.toggle('talk', height > 150);
+  bar.setAttribute('aria-valuenow', Math.round(p * 100));
+  $('#bar-quote').textContent = NUDGES[Math.floor(used / 10000) % NUDGES.length];
+  const short = left > 60000 ? `${Math.ceil(left / 60000)} min left` : `${Math.ceil(left / 1000)} sec left`;
+  $('#bar-count').textContent = short;
+  $('#timeleft').textContent = short + (cfg.testMode ? '  ·  test mode' : '');
+}
+let limitText;
+function limitSlider() { // test mode only: tune the daily limit down bit by bit
+  const r = h('input', { type: 'range', min: 5, max: 90, step: 5, value: allowanceMin(), 'aria-label': 'Daily limit in minutes', style: 'width:100%;margin-top:14px' });
+  r.style.setProperty('--v', (allowanceMin() - 5) / 85 * 100 + '%');
+  r.oninput = () => { state.allowance = +r.value; limitText.textContent = `${r.value} minutes a day`; r.style.setProperty('--v', (r.value - 5) / 85 * 100 + '%'); paintBar(); };
+  r.onchange = () => { save(); if (state.day.usedMs >= allowanceMs()) { $('#settings').hidden = true; lock(); } };
+  return r;
+}
+function resetTimer() { // test mode only
+  if (!cfg.testMode) return;
+  state.day.usedMs = 0; state.day.searchMs = 0; save(); startDay();
+}
+function untilMidnight() {
+  const now = new Date(); const next = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
+  const m = Math.ceil((next - now) / 60000);
+  return m >= 60 ? `${Math.floor(m / 60)}h ${pad(m % 60)}m` : `${m} min`;
+}
+function lock() {
+  locked = true;
+  playing.forEach((a) => a.pause());
+  watcher?.disconnect();
+  $('#feed').replaceChildren(); // removes every player
+  $('#settings').hidden = true; $('#story').hidden = true; $('#story').replaceChildren(); $('#gear').hidden = true; $('#saved-btn').hidden = true; $('#bar').hidden = true;
+  $('#refresh-btn').hidden = true; $('#timeleft').hidden = true; $('#mood').hidden = true; $('#blend').hidden = true; $('#search-btn').hidden = true; closeSearch();
+  const left = h('b', {}, untilMidnight());
+  const el = $('#lock');
+  el.replaceChildren(h('div', { class: 'big' }, NUDGES[Math.floor(Math.random() * NUDGES.length)]),
+    h('p', { class: 'sub' }, `That's your ${allowanceMin()} minutes. The feed is closed until midnight. Back in `, left, '.'),
+    cfg.testMode && h('button', { class: 'reset', onclick: resetTimer }, 'Reset timer (test mode)'));
+  el._left = left; el.hidden = false;
+}
+function startDay() {
+  ensureDay();
+  locked = false;
+  $('#lock').hidden = true; $('#gear').hidden = false; $('#saved-btn').hidden = false; $('#bar').hidden = false;
+  $('#refresh-btn').hidden = !cfg.testMode; $('#timeleft').hidden = false; $('#mood').hidden = false; $('#blend').hidden = !instaMix(); $('#search-btn').hidden = false;
+  paintSavedBtn();
+  paintBar();
+  if (state.day.usedMs >= allowanceMs()) lock(); else renderFeed();
+}
+let last = Date.now(), sinceSave = 0;
+function tick() {
+  const now = Date.now(); const dt = Math.min(now - last, 2000); last = now;
+  if (state.day.date !== dayOf()) return startDay(); // midnight: new deck, fresh allowance
+  if (locked) { $('#lock')._left.textContent = untilMidnight(); return; }
+  if (document.visibilityState !== 'visible' && !playing.size) return;
+  state.day.usedMs += dt;
+  if (!$('#search').hidden) { // search has its own small budget
+    state.day.searchMs = (state.day.searchMs || 0) + dt;
+    const el = $('#search');
+    if (searchLeftMs() <= 0) { closeSearch(); toast('Search is done for today'); }
+    else if (el._left) el._left.textContent = `${Math.max(1, Math.ceil(searchLeftMs() / 60000))} min of search left today`;
+  }
+  if ((sinceSave += dt) >= 5000) { sinceSave = 0; save(); }
+  paintBar();
+  if (state.day.usedMs >= allowanceMs()) { save(); lock(); }
+}
+
+// Test mode only (config.json "testMode": true): deal a whole new deck on demand.
+async function refreshDeck() {
+  if (!cfg.testMode || locked) return;
+  feed = await getJSON('feed.json').catch(() => feed); // pick up anything the fetcher has added
+  sources = feed.sources || []; cats = feed.categories || [];
+  const d = state.day;
+  d.rev = (d.rev || 0) + 1;
+  const deck = buildDeck(`${d.date}#${d.rev}`, cfg.deckSize, true); // repeats allowed where a category has run out
+  for (const it of deck) state.seen[it.id] = d.date;
+  Object.assign(d, { deck, pos: 0, max: 0, size: deck.length, exhausted: false });
+  save(); renderFeed(); toast('New deck');
+}
+
+// ---------- settings ----------
+function renderSettings() {
+  stopFeedMedia();
+  const el = $('#settings');
+  const snapshot = () => JSON.stringify([state.mix, [...state.unfollowed].sort()]);
+  const before = snapshot();
+  const scores = sourceScores();
+  const totalEl = h('span');
+  const paintTotal = () => {
+    const t = cats.reduce((a, c) => a + (state.mix[c.id] || 0), 0);
+    totalEl.textContent = t === 100 ? '100%' : t === 0 ? '0% (nothing selected)' : `${t}%, scaled to 100`;
+  };
+  const mixRows = cats.map((c) => {
+    const val = h('span', {}, (state.mix[c.id] || 0) + '%');
+    const r = h('input', { type: 'range', min: 0, max: 100, step: 5, value: state.mix[c.id] || 0, 'aria-label': c.name });
+    r.style.setProperty('--v', r.value + '%');
+    r.oninput = () => { state.mix[c.id] = +r.value; val.textContent = r.value + '%'; r.style.setProperty('--v', r.value + '%'); paintTotal(); save(); };
+    return h('div', { class: 'mix-row' }, h('div', { class: 'top' }, h('span', {}, c.name), val), r);
+  });
+  paintTotal();
+  const groups = cats.flatMap((c) => {
+    const list = sources.filter((s) => s.category === c.id);
+    return list.length ? [h('div', { class: 'group' }, c.name), ...list.map((s) => h('div', { class: 'source-row' },
+      h('span', { class: 'name' }, s.name),
+      scores[s.id] ? h('span', { class: 'score' + (scores[s.id] > 0 ? ' plus' : '') }, (scores[s.id] > 0 ? '+' : '−') + Math.abs(scores[s.id])) : h('span', { class: 'kind' }, s.type),
+      followPill(s.id)))] : [];
+  });
+  el.replaceChildren(...[
+    h('header', {}, h('h1', {}, 'Settings'), h('button', { class: 'done', onclick: () => { el.hidden = true; if (snapshot() !== before) rebuildUnseen(); } }, 'Done')),
+    h('h3', {}, 'Daily mix'), h('p', { class: 'note' }, "Changes reshape the cards you haven't reached yet today."),
+    ...mixRows, h('div', { class: 'total' }, h('span', {}, 'Total'), totalEl),
+    h('h3', {}, 'Sources'),
+    h('p', { class: 'note' }, "Your votes decide how often each source appears within its category. The number is upvotes minus downvotes. Following or unfollowing reshapes the cards you haven't reached yet today."),
+    ...groups,
+    Object.keys(state.votes).length > 0 && h('button', { class: 'pill', style: 'margin-top:20px', onclick: () => { state.votes = {}; save(); renderSettings(); } }, 'Reset votes'),
+    taste && h('h3', {}, 'Taste profile'),
+    taste && h('button', { class: 'link-row', onclick: () => { el.hidden = true; renderStory(); } },
+      h('span', {}, 'Your Instagram, distilled', h('small', {}, `${num(taste.likes)} likes and ${num(taste.saves)} saves, imported ${ago(taste.generatedAt)}`)), h('span', { class: 'chev' }, '›')),
+    h('h3', {}, 'Limits'),
+    h('p', { class: 'limits' }, cfg.endless ? 'No card limit' : `${cfg.deckSize} cards a day`, h('br'), limitText = h('span', {}, `${allowanceMin()} minutes a day`)),
+    cfg.testMode && limitSlider(),
+    cfg.testMode && h('p', { class: 'note', style: 'margin-top:10px;color:var(--accent)' }, 'Test mode is on: the refresh button deals a new deck and the timer can be reset. Turn it off in config.json.'),
+    cfg.testMode && h('button', { class: 'pill', style: 'margin-top:12px', onclick: () => { el.hidden = true; resetTimer(); } }, 'Reset timer'),
+    h('p', { class: 'note', style: 'margin-top:10px' }, `${cfg.testMode ? 'With test mode off, the limit is fixed and the reset button goes away.' : "These can't be changed here."}${feed.generatedAt ? ' Feed updated ' + ago(feed.generatedAt) + '.' : ''}`)].filter(Boolean));
+  el.scrollTop = 0; el.hidden = false;
+}
+
+// ---------- search (its own small time budget inside the daily allowance) ----------
+const searchLeftMs = () => (cfg.searchMinutes ?? 10) * 60000 - (state.day.searchMs || 0);
+function searchItems(q) {
+  const words = q.toLowerCase().split(/\s+/).filter(Boolean);
+  if (!words.length) return [];
+  const hits = [];
+  for (const it of feed.items) {
+    const s = srcOf(it.sourceId);
+    const title = it.title.toLowerCase();
+    const hay = `${title} ${(it.excerpt || '').toLowerCase()} ${s.name.toLowerCase()} ${(it.via || '').toLowerCase()} ${catName(s.category).toLowerCase()}`;
+    if (!words.every((w) => hay.includes(w))) continue;
+    hits.push({ it, score: words.filter((w) => title.includes(w)).length * 3 + (s.type === 'topic' && s.query?.toLowerCase() === q.toLowerCase() ? 2 : 0) });
+  }
+  return hits.sort((a, b) => b.score - a.score || (b.it.published || '').localeCompare(a.it.published || '')).slice(0, 40).map((x) => x.it);
+}
+let searchWatcher, canPin = null;
+function closeSearch() { searchWatcher?.disconnect(); $('#search').hidden = true; $('#search').replaceChildren(); }
+async function reloadFeed() {
+  feed = await getJSON('feed.json').catch(() => feed);
+  sources = feed.sources || []; cats = feed.categories || [];
+  for (const c of cats) if (!(c.id in state.mix)) state.mix[c.id] = cfg.defaultMix[c.id] ?? 0;
+  save();
+}
+function renderSearch(initial = '') {
+  if (searchLeftMs() <= 0) return toast('Search is used up for today');
+  const el = $('#search');
+  const input = h('input', { type: 'search', placeholder: 'Search your feed', enterkeyhint: 'search', autocomplete: 'off', value: initial, 'aria-label': 'Search' });
+  const meta = h('div', { class: 'search-meta' });
+  const results = h('div', { class: 'results' });
+  const topics = () => sources.filter((s) => s.type === 'topic');
+  const empty = (big, sub) => results.replaceChildren(h('div', { class: 'empty' }, h('div', { class: 'big' }, big), sub && h('p', { class: 'sub' }, sub)));
+
+  async function pin(q, btn) {
+    btn.disabled = true; btn.textContent = 'Pinning…';
+    try {
+      const r = await fetch('api/topics', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ query: q }) });
+      const body = await r.json();
+      if (!r.ok) throw new Error(body.error || 'Could not pin');
+      await reloadFeed(); toast('Pinned. New stories arrive with each fetch.'); run();
+    } catch (e) { toast(e.message.includes('JSON') ? 'Pinning needs the local server' : e.message); btn.disabled = false; btn.textContent = 'Pin topic'; }
+  }
+  async function unpin(id) {
+    try {
+      const r = await fetch('api/topics?id=' + encodeURIComponent(id), { method: 'DELETE' });
+      if (!r.ok) throw new Error((await r.json()).error || 'Could not unpin');
+      await reloadFeed(); toast('Unpinned'); run();
+    } catch (e) { toast(e.message.includes('JSON') ? 'Unpinning needs the local server' : e.message); }
+  }
+  function run() {
+    const q = input.value.replace(/\s+/g, ' ').trim();
+    searchWatcher?.disconnect();
+    const left = h('span', { class: 'left' }, `${Math.max(1, Math.ceil(searchLeftMs() / 60000))} min of search left today`);
+    el._left = left;
+    if (!q) {
+      meta.replaceChildren(left, h('span', { class: 'grow' }), ...topics().map((t) => h('button', { class: 'chip', onclick: () => { input.value = t.query; run(); } }, t.name)));
+      return empty('Search', topics().length ? 'Type a subject, or tap a pinned topic above.' : 'Type a subject. Pin it to keep new stories on it coming.');
+    }
+    const found = searchItems(q);
+    const pinned = topics().find((t) => t.query.toLowerCase() === q.toLowerCase());
+    const pinBtn = pinned ? h('button', { class: 'chip', onclick: () => unpin(pinned.id) }, 'Unpin topic')
+      : canPin !== false && h('button', { class: 'chip go', onclick: (e) => pin(q, e.currentTarget) }, 'Pin topic');
+    meta.replaceChildren(h('span', {}, `${found.length}${found.length === 40 ? '+' : ''} result${found.length === 1 ? '' : 's'}`), h('span', {}, '·'), left, h('span', { class: 'grow' }), pinBtn);
+    if (!found.length) return empty('Nothing on that yet.', pinned ? 'This topic is pinned. Stories appear after the next fetch.' : canPin === false ? 'Your sources have not covered it recently.' : 'Pin the topic to start pulling news on it from across the web.');
+    const els = found.map((it, i) => card(it, i, found.length));
+    results.replaceChildren(...els); results.scrollTop = 0;
+    searchWatcher = new IntersectionObserver((entries) => {
+      for (const e of entries) { if (e.isIntersecting && e.intersectionRatio >= 0.6) autoplaySoon(e.target); else if (!e.isIntersecting) leftView(e.target); }
+    }, { root: results, threshold: [0, 0.6] });
+    els.forEach((c) => searchWatcher.observe(c));
+  }
+  input.onkeydown = (e) => { if (e.key === 'Enter') { input.blur(); run(); } };
+  input.onsearch = run;
+  el.replaceChildren(h('div', { class: 'search-head' }, input, h('button', { class: 'done', onclick: closeSearch }, 'Done')), meta, results);
+  el.hidden = false;
+  stopFeedMedia();
+  run();
+  if (!initial) input.focus();
+  if (canPin === null) fetch('api/topics').then((r) => r.json()).then((b) => { canPin = !!b.ok; }).catch(() => { canPin = false; }).finally(() => { if (!el.hidden && input.value) run(); });
+}
+
+// ---------- saved ----------
+function renderSaved() {
+  stopFeedMedia();
+  const el = $('#settings');
+  const row = (it) => h('div', { class: 'saved-row' },
+    h('a', { class: 'title', href: it.url, target: '_blank', rel: 'noopener noreferrer' }, it.title),
+    h('div', { class: 'by' }, `${srcOf(it.sourceId).name}  ·  saved ${ago(it.savedAt)}`),
+    h('div', { class: 'actions' },
+      h('a', { class: 'pill out', href: it.url, target: '_blank', rel: 'noopener noreferrer' }, outLabel(it)),
+      iconBtn('share', 'Share link', ICON.share, () => share(it)),
+      h('span', { class: 'gap' }),
+      h('button', { class: 'pill', onclick: () => { state.saved = state.saved.filter((x) => x.id !== it.id); save(); paintSavedBtn(); renderSaved(); renderFeed(); } }, 'Remove')));
+  el.replaceChildren(
+    h('header', {}, h('h1', {}, 'Saved'), h('button', { class: 'done', onclick: () => { el.hidden = true; } }, 'Done')),
+    state.saved.length ? h('p', { class: 'note' }, `${state.saved.length} to review. Links open at the source.`) : h('p', { class: 'note', style: 'margin-top:24px' }, 'Nothing saved yet. Tap the bookmark on any card.'),
+    ...state.saved.map(row));
+  el.scrollTop = 0; el.hidden = false;
+}
+
+// ---------- Instagram story (from scripts/import-instagram.mjs) ----------
+const num = (n) => n.toLocaleString('en-GB');
+const monthYear = (iso) => new Date(iso).toLocaleDateString('en-GB', { month: 'short', year: 'numeric' });
+function barRows(rows) {
+  const max = Math.max(...rows.map((r) => r.value), 1);
+  return h('div', { class: 'bars' }, rows.map((r, i) => h('div', { class: 'bar-row' + (r.dim ? ' dim' : i === 0 ? ' lead' : '') },
+    h('div', { class: 'top' }, h('span', {}, r.label), h('span', {}, r.value + '%')),
+    h('div', { class: 'track' }, h('i', { style: `width:${(r.value / max) * 100}%` })))));
+}
+function renderStory() {
+  stopFeedMedia();
+  const el = $('#story');
+  const t = taste;
+  const close = () => { el.hidden = true; el.replaceChildren(); };
+  const sorted = [...t.categories].sort((a, b) => b.liked - a.liked);
+  const inCats = t.categories.reduce((a, c) => a + c.liked, 0);
+  const topOf = (mix) => t.categories.find((c) => c.id === Object.entries(mix).sort((a, b) => b[1] - a[1])[0][0])?.name;
+  const colMax = (mix) => Math.max(...Object.values(mix));
+  const cell = (v, max) => h('td', { class: v === max && v > 0 ? 'hi' : '' }, v + '%');
+  const pages = [
+    h('div', {},
+      h('div', { class: 'meta' }, 'Your Instagram, distilled'),
+      h('div', { class: 'huge' }, num(t.likes)),
+      h('p', { class: 'sub left' }, `likes between ${monthYear(t.from)} and ${monthYear(t.to)}.`),
+      h('ul', { class: 'facts' },
+        h('li', {}, h('b', {}, num(t.latestYear.perDay)), ` likes a day in ${t.latestYear.year}`),
+        h('li', {}, h('b', {}, num(t.saves)), ' posts saved'),
+        h('li', {}, h('b', {}, num(t.following)), ' accounts followed'),
+        h('li', {}, h('b', {}, t.reelsPct + '%'), ' of your likes were Reels'))),
+    h('div', {},
+      h('div', { class: 'meta' }, 'Where your likes went'),
+      barRows([...sorted.map((c) => ({ label: c.name, value: c.liked })), { label: 'Everything else', value: Math.round((100 - inCats) * 10) / 10, dim: true }])),
+    h('div', {},
+      h('div', { class: 'meta' }, 'Liked versus saved'),
+      h('h2', { class: 'line' }, `You like ${topOf(t.mixFromLikes)}. You save ${topOf(t.mixFromSaves)}.`),
+      h('table', { class: 'compare' },
+        h('tr', {}, h('th', {}), h('th', {}, 'Liked'), h('th', {}, 'Saved')),
+        t.categories.map((c) => h('tr', {}, h('td', {}, c.name),
+          cell(t.mixFromLikes[c.id], colMax(t.mixFromLikes)), cell(t.mixFromSaves[c.id], colMax(t.mixFromSaves))))),
+      h('p', { class: 'note' }, 'Shares across these eight Instagram topics only.')),
+    h('div', {},
+      h('div', { class: 'meta' }, 'Accounts you liked most'),
+      h('ol', { class: 'rank' }, t.topAccounts.map((a, i) => h('li', {}, h('span', { class: 'n' }, i + 1), h('span', { class: 'who' }, '@' + a.username), h('span', { class: 'c' }, num(a.likes)))))),
+    h('div', {},
+      h('div', { class: 'meta' }, 'Everything else'),
+      h('h2', { class: 'line' }, 'Interests outside those eight topics.'),
+      barRows(t.outside.filter((o) => o.liked >= 1).map((o) => ({ label: o.name, value: o.liked })))),
+  ];
+  el.replaceChildren(
+    h('button', { class: 'done', onclick: close }, 'Done'),
+    h('div', { class: 'pages' }, pages.map((pg, i) => h('section', { class: 'card card--story' }, pg, h('div', { class: 'count' }, `${i + 1} / ${pages.length}`)))));
+  el.hidden = false;
+  state.tasteSeen = t.generatedAt; save();
+}
+
+// ---------- boot ----------
+const getJSON = (u) => fetch(u, { cache: 'no-store' }).then((r) => (r.ok ? r.json() : Promise.reject(new Error(u))));
+async function boot() {
+  const get = getJSON;
+  cfg = await get('config.json');
+  feed = await get('feed.json').catch(() => ({ items: [], sources: [], categories: [] }));
+  sources = feed.sources || []; cats = feed.categories || [];
+  taste = await get('taste.json').catch(() => null);
+  load();
+  for (const c of cats) if (!(c.id in state.mix)) state.mix[c.id] = cfg.defaultMix[c.id] ?? 0; // categories added since the mix was saved
+  if (state.timerReset !== cfg.timerReset) { if (state.day) state.day.usedMs = 0; state.timerReset = cfg.timerReset; } // one-off reset from config.json
+  startDay();
+  if (state.mixReset) { delete state.mixReset; save(); rebuildUnseen(); }
+  if (taste && !locked && state.tasteSeen !== taste.generatedAt) renderStory(); // shown once per import
+  setInterval(tick, 1000);
+  addEventListener('pagehide', save);
+  document.addEventListener('visibilitychange', () => { last = Date.now(); save(); });
+  const mood = $('#mood input');
+  const paintMood = () => { $('#mood').classList.toggle('low', state.mood < 0.4); $('#mood').classList.toggle('high', state.mood > 0.6); };
+  mood.value = Math.round(state.mood * 100); paintMood();
+  mood.oninput = () => { state.mood = mood.value / 100; paintMood(); };
+  mood.onchange = () => { // on release: keep the card you're on, rebuild everything after it
+    save(); rebuildUnseen();
+    toast(state.mood > 0.6 ? 'More to think about coming up' : state.mood < 0.4 ? 'Easier watching coming up' : 'Back to your normal mix');
+  };
+  const blend = $('#blend input');
+  const paintBlend = () => { const b = state.blend ?? 1; $('#blend').classList.toggle('low', b < 0.4); $('#blend').classList.toggle('high', b > 0.6); };
+  $('#blend').hidden = locked || !instaMix();
+  blend.value = Math.round((state.blend ?? 1) * 100); paintBlend();
+  blend.oninput = () => { state.blend = blend.value / 100; paintBlend(); };
+  blend.onchange = () => {
+    save(); rebuildUnseen();
+    toast(state.blend > 0.6 ? 'Mostly your Pit Stop mix coming up' : state.blend < 0.4 ? 'Mostly what you like on Instagram coming up' : 'Half Instagram taste, half Pit Stop coming up');
+  };
+  $('#search-btn').onclick = () => renderSearch();
+  $('#gear').onclick = renderSettings;
+  $('#saved-btn').onclick = renderSaved;
+  $('#refresh-btn').onclick = refreshDeck;
+  $('#refresh-btn').hidden = !cfg.testMode;
+  const feedEl = $('#feed');
+  addEventListener('keydown', (e) => { // laptop convenience
+    if (locked || !$('#settings').hidden || !$('#story').hidden || !$('#search').hidden || !['ArrowDown', 'ArrowUp', ' '].includes(e.key) || e.target.matches('input')) return;
+    e.preventDefault();
+    feedEl.scrollBy({ top: (e.key === 'ArrowUp' ? -1 : 1) * feedEl.clientHeight, behavior: 'smooth' });
+  });
+}
+boot();

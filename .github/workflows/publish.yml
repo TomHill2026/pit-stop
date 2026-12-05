@@ -1,0 +1,46 @@
+# Every hour: pull fresh items into feed.json and publish public/ to GitHub Pages.
+name: Refresh feed and publish
+on:
+  push:
+    branches: [main]
+  schedule:
+    - cron: '17 * * * *'
+  workflow_dispatch:
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+concurrency:
+  group: pages
+  cancel-in-progress: false
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - id: pages
+        uses: actions/configure-pages@v5
+      - name: Start from the feed that is live now (failed sources keep their last good items)
+        run: |
+          if curl -fsSL "${{ steps.pages.outputs.base_url }}/feed.json" -o /tmp/feed.json && node -e "JSON.parse(require('fs').readFileSync('/tmp/feed.json','utf8'))"; then
+            mv /tmp/feed.json public/feed.json
+          else
+            echo "No previous feed; starting fresh"
+          fi
+      - name: Fetch every source
+        run: node scripts/fetch.mjs
+      - name: Show failures
+        run: tail -n 20 fetch.log || true
+      - name: Never publish the personal Instagram summary
+        run: rm -f public/taste.json
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: public
+      - id: deploy
+        uses: actions/deploy-pages@v4

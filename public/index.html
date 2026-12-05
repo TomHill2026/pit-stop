@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#000000">
+<title>Pit Stop</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon.svg">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<div id="app">
+  <div id="bar" role="progressbar" aria-label="Time used today"><div id="bar-fill"></div><div id="bar-msg"><div id="bar-quote"></div><div id="bar-count"></div></div></div>
+  <div id="timeleft"></div>
+  <label id="mood"><span>Wind down</span><input type="range" min="0" max="100" step="5" value="50" aria-label="Mood: wind down to switch on"><span>Switch on</span></label>
+  <label id="blend" hidden><span>Insta</span><input type="range" min="0" max="100" step="5" value="100" aria-label="Whose mix: Instagram taste to Pit Stop"><span>Pit Stop</span></label>
+  <main id="feed" tabindex="0"></main>
+  <button id="gear" aria-label="Settings">
+    <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/></svg>
+  </button>
+  <button id="saved-btn" aria-label="Saved">
+    <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M6.5 4h11a.5.5 0 0 1 .5.5V20l-6-4-6 4V4.5a.5.5 0 0 1 .5-.5z"/></svg>
+  </button>
+  <button id="search-btn" aria-label="Search">
+    <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/></svg>
+  </button>
+  <button id="refresh-btn" aria-label="New deck (test mode)" hidden>
+    <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20 11a8 8 0 1 0-2.3 6.3M20 4v7h-7"/></svg>
+  </button>
+  <section id="settings" hidden></section>
+  <section id="search" hidden></section>
+  <section id="story" hidden></section>
+  <div id="toast" role="status"></div>
+  <section id="lock" hidden></section>
+</div>
+<script src="app.js" type="module"></script>
+</body>
+</html>

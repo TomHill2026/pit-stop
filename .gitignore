@@ -1,0 +1,8 @@
+# Personal: Instagram import output and the rules that name accounts you follow
+public/taste.json
+instagram-rules.json
+# Generated
+public/feed.json
+fetch.log
+.DS_Store
+.claude/
