@@ -184,6 +184,13 @@ async function fetchSource(src) {
 // only: fetch just the source with this id and keep everything else as it was (used when a topic is pinned).
 export async function main(only) {
   const { sources, categories } = JSON.parse(await readFile(SOURCES, 'utf8'));
+  try { // optional profile.json at the top of the project: its "topics" phrases are pulled in as news topics
+    const p = JSON.parse(await readFile(path.join(ROOT, 'profile.json'), 'utf8'));
+    for (const q of (p.newYou?.topics || p.topics || []).slice(0, 20)) {
+      const id = 'topic-' + q.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+      if (typeof q === 'string' && id.length > 6 && !sources.some((s) => s.id === id)) sources.push({ id, name: q[0].toUpperCase() + q.slice(1), category: 'topics', type: 'topic', query: q });
+    }
+  } catch { /* no profile.json */ }
   const todo = only ? sources.filter((s) => s.id === only) : sources;
   let previous = { items: [] };
   try { previous = JSON.parse(await readFile(OUT, 'utf8')); } catch { /* first run */ }

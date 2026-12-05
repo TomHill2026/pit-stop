@@ -93,7 +93,7 @@ function moodFactor(catId) {
   return Math.exp(2.2 * m * e);
 }
 // Insta ↔ Pit Stop slider: 1 = your Pit Stop mix as set, 0 = the category shares of your Instagram likes (taste.json).
-const instaMix = () => taste?.mixFromLikes || cfg.instaMix;
+const instaMix = () => state.oldMix || taste?.mixFromLikes || cfg.instaMix; // old you: pasted profile, else the Instagram import, else config
 function blendedMix() {
   const b = instaMix() ? (state.blend ?? 1) : 1;
   if (b >= 1) return state.mix;
@@ -358,6 +358,12 @@ function autoplaySoon(cardEl) {
     if (m?._start && !m._restore && cardEl.isConnected && !locked && !overlayOpen(cardEl) && document.visibilityState === 'visible') m._start();
   }, 450);
 }
+// A card has settled on screen: silence every other card in its list first, then start this one.
+// (A neighbour can stay a fraction of a pixel in view on some phones, so "fully gone" is not a safe signal on its own.)
+function nowCurrent(cardEl) {
+  for (const other of cardEl.parentElement.children) if (other !== cardEl) stopMedia(other);
+  autoplaySoon(cardEl);
+}
 function leftView(cardEl) { if (autoCard === cardEl) clearTimeout(autoTimer); stopMedia(cardEl); }
 const stopFeedMedia = () => { clearTimeout(autoTimer); document.querySelectorAll('#feed .card').forEach(stopMedia); };
 
@@ -402,10 +408,10 @@ function renderFeed() {
       if (e.isIntersecting && e.intersectionRatio >= 0.6) {
         state.day.pos = +e.target.dataset.i; state.day.max = Math.max(state.day.max ?? 0, state.day.pos); save(); e.target._paint?.();
         if (cfg.endless && state.day.pos >= state.day.deck.length - 5) extendDeck();
-        autoplaySoon(e.target);
-      } else if (!e.isIntersecting) leftView(e.target);
+        nowCurrent(e.target);
+      } else if (e.intersectionRatio < 0.3) leftView(e.target);
     }
-  }, { root: feedEl, threshold: [0, 0.6] });
+  }, { root: feedEl, threshold: [0, 0.3, 0.6] });
   els.forEach((el) => watcher.observe(el));
 }
 
@@ -519,6 +525,78 @@ async function refreshDeck() {
 }
 
 // ---------- settings ----------
+// ---------- New you: a profile made in a Claude interview and pasted in ----------
+async function copyText(text, done) {
+  try { await navigator.clipboard.writeText(text); toast(done); return true; } catch { return false; }
+}
+async function interviewPrompt() {
+  const tpl = await fetch('new-you-prompt.md', { cache: 'no-store' }).then((r) => (r.ok ? r.text() : Promise.reject(new Error('prompt'))));
+  const lines = cats.map((c) => {
+    const names = sources.filter((s) => s.category === c.id && s.type !== 'topic').map((s) => s.name);
+    return `- ${c.id}: ${c.name}${c.id === 'topics' ? ' (news pulled in on the "topics" phrases)' : names.length ? ' (' + names.slice(0, 8).join(', ') + (names.length > 8 ? ', …' : '') + ')' : ''}`;
+  });
+  return tpl.replace('{{CATEGORIES}}', lines.join('\n'));
+}
+function cleanMix(m) { // keep known categories and sane numbers only
+  if (!m || typeof m !== 'object') return null;
+  const out = {};
+  for (const c of cats) { const v = Number(m[c.id]); out[c.id] = Number.isFinite(v) ? Math.max(0, Math.min(100, Math.round(v))) : 0; }
+  return Object.values(out).some((v) => v > 0) ? out : null;
+}
+function applyProfile(text) {
+  const a = text.indexOf('{'), b = text.lastIndexOf('}');
+  if (a < 0 || b <= a) throw new Error('That does not look like a profile. Copy the whole code block.');
+  let p;
+  try { p = JSON.parse(text.slice(a, b + 1)); } catch { throw new Error('The code is incomplete. Copy the whole block and try again.'); }
+  if (p.pitstop !== 1) throw new Error('That is not a Pit Stop profile.');
+  const mix = cleanMix(p.newYou?.mix), old = cleanMix(p.oldYou?.mix);
+  if (!mix && !old) throw new Error('The profile has no mix in it.');
+  const strings = (x, n, len) => (Array.isArray(x) ? x : []).filter((t) => typeof t === 'string').map((t) => t.replace(/\s+/g, ' ').trim().slice(0, len)).filter(Boolean).slice(0, n);
+  if (mix) state.mix = mix;
+  if (old) state.oldMix = old;
+  for (const t of strings(p.newYou?.topics, 20, 60)) if (!hasInterest(t)) state.interests = [...interests(), t];
+  state.profile = { at: new Date().toISOString(), focus: strings(p.newYou?.focus, 8, 120) };
+  save(); rebuildUnseen();
+}
+function exportData() { // what you actually did, for the review chat
+  const scores = sourceScores(), d = state.day || {};
+  const data = {
+    pitstop: 1, exported: new Date().toISOString().slice(0, 10),
+    newYou: { mix: Object.fromEntries(Object.entries(state.mix).filter(([, v]) => v > 0)), topics: myTopics().map((t) => t.q), focus: state.profile?.focus || [] },
+    oldYou: { mix: instaMix() || {} },
+    sliders: { windDownToSwitchOn: state.mood ?? 0.5, oldYouToNewYou: state.blend ?? 1 },
+    dailyLimitMinutes: allowanceMin(), minutesUsedToday: Math.round((d.usedMs || 0) / 60000),
+    votesBySource: Object.entries(scores).filter(([, v]) => v).map(([id, v]) => ({ source: srcOf(id).name, category: catName(srcOf(id).category), score: v })).sort((x, y) => y.score - x.score),
+    saved: state.saved.slice(0, 40).map((it) => ({ title: it.title, source: srcOf(it.sourceId).name })),
+    unfollowed: state.unfollowed.map((id) => srcOf(id).name),
+  };
+  return 'PIT STOP DATA\n' + JSON.stringify(data, null, 1);
+}
+function newYouBox() {
+  const box = h('div', { class: 'topic-box' });
+  const area = h('textarea', { placeholder: 'Paste the code from Claude here', 'aria-label': 'Profile code', rows: 4, autocapitalize: 'off', autocomplete: 'off', spellcheck: 'false' });
+  const err = h('p', { class: 'note', style: 'color:var(--accent);margin-top:8px', hidden: true });
+  const showText = (text) => { area.value = text; area.focus(); area.select(); toast('Select all and copy'); }; // when the clipboard is not allowed
+  const paint = () => {
+    const f = state.profile?.focus || [];
+    box.replaceChildren(...[
+      state.profile && h('p', { class: 'limits', style: 'margin-top:10px' }, ...f.flatMap((x, i) => (i ? [h('br'), x] : [x]))),
+      state.profile && h('p', { class: 'note', style: 'margin-top:6px' }, `Profile applied ${ago(state.profile.at)}.`),
+      h('button', { class: 'link-row', onclick: async () => { try { const t = await interviewPrompt(); if (!(await copyText(t, 'Prompt copied. Paste it into Claude.'))) showText(t); } catch { toast("Couldn't load the prompt"); } } },
+        h('span', {}, '1. Copy the interview', h('small', {}, 'Paste it into a new Claude chat and answer the questions')), h('span', { class: 'chev' }, '›')),
+      h('p', { class: 'note', style: 'margin:14px 0 8px' }, '2. Paste the code Claude gives you'),
+      area, err,
+      h('button', { class: 'pill', style: 'margin-top:10px', onclick: () => {
+        try { applyProfile(area.value); area.value = ''; err.hidden = true; toast('Profile applied'); renderSettings(); }
+        catch (e) { err.textContent = e.message; err.hidden = false; }
+      } }, 'Apply'),
+      h('button', { class: 'link-row', style: 'margin-top:14px', onclick: async () => { const t = exportData(); if (!(await copyText(t, 'Copied. Paste it into the same Claude chat.'))) showText(t); } },
+        h('span', {}, '3. Review every few weeks', h('small', {}, 'Copies your votes, saves and topics for Claude to update the profile')), h('span', { class: 'chev' }, '›')),
+    ].filter(Boolean));
+  };
+  paint();
+  return box;
+}
 function topicBox() {
   const box = h('div', { class: 'topic-box' });
   const input = h('input', { type: 'text', placeholder: 'Add a topic, e.g. permaculture', 'aria-label': 'Add a topic', enterkeyhint: 'done', autocapitalize: 'off' });
@@ -575,6 +653,9 @@ function renderSettings() {
   });
   el.replaceChildren(...[
     h('header', {}, h('h1', {}, 'Settings'), h('button', { class: 'done', onclick: () => { el.hidden = true; if (snapshot() !== before) rebuildUnseen(); } }, 'Done')),
+    h('h3', {}, 'New you'),
+    h('p', { class: 'note' }, 'An interview with Claude about where you are going sets your mix and topics. Nothing you paste leaves this device.'),
+    newYouBox(),
     h('h3', {}, 'Your topics'),
     h('p', { class: 'note' }, 'Subjects you want more of. Cards that mention one come up first.'),
     topicBox(),
@@ -674,8 +755,8 @@ function renderSearch(initial = '') {
     const els = found.map((it, i) => card(it, i, found.length));
     results.replaceChildren(...els); results.scrollTop = 0;
     searchWatcher = new IntersectionObserver((entries) => {
-      for (const e of entries) { if (e.isIntersecting && e.intersectionRatio >= 0.6) autoplaySoon(e.target); else if (!e.isIntersecting) leftView(e.target); }
-    }, { root: results, threshold: [0, 0.6] });
+      for (const e of entries) { if (e.isIntersecting && e.intersectionRatio >= 0.6) nowCurrent(e.target); else if (e.intersectionRatio < 0.3) leftView(e.target); }
+    }, { root: results, threshold: [0, 0.3, 0.6] });
     els.forEach((c) => searchWatcher.observe(c));
   }
   input.onkeydown = (e) => { if (e.key === 'Enter') { input.blur(); run(); } };

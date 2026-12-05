@@ -6,3 +6,5 @@ public/feed.json
 fetch.log
 .DS_Store
 .claude/
+# Your own full profile code (private)
+my-profile.json

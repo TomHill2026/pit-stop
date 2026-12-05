@@ -72,6 +72,34 @@ Any search has one button: **Add** (or **Remove**). Settings → Your topics lis
 {"id": "topic-functional-mobility", "name": "Functional mobility", "category": "topics", "type": "topic", "query": "functional mobility"}
 ```
 
+## New you: the profile
+
+Settings → New you has three steps:
+
+1. **Copy the interview.** Copies a prompt (the text in `public/new-you-prompt.md`, with this app's category list filled in). Paste it into a new Claude chat. Claude interviews you about where you are going, where you are and the gaps, estimates your "old you" from an Instagram export or your description, and ends with one block of code.
+2. **Paste the code and tap Apply.** This sets the Daily mix (new you), the Old you end of the slider, your topics, and the short "focus" list shown in Settings. It is stored on the device only.
+3. **Review every few weeks.** Copies your votes, saves, topics and slider positions. Paste that into the same Claude chat and it gives you an updated code block.
+
+The code looks like this:
+
+```json
+{
+  "pitstop": 1,
+  "newYou": { "mix": { "business": 20, "selfreliance": 15 }, "topics": ["off-grid solar"], "focus": ["Learn to sell"] },
+  "oldYou": { "mix": { "comedy": 30, "motorsport": 25 } }
+}
+```
+
+## Making your own copy
+
+1. On GitHub, fork this repository (it must stay public on a free account).
+2. In your fork: Settings → Pages → Source: **GitHub Actions**. Then Actions → enable workflows → run "Refresh feed and publish".
+3. Your app is at `https://<your-username>.github.io/pit-stop/`. Open it on your phone and add it to the home screen.
+4. Do the New you interview and paste the code into the app.
+5. To have news pulled in on your own topics, edit `profile.json` at the top of the repository and replace the `topics` list with the phrases from your code. Keep private details out of it: the file is public.
+
+`sources.json` is the shared library of feeds; edit it to add or remove sources. `public/config.json` holds the default mix and limits for anyone who has not pasted a profile.
+
 ## Mood slider
 
 The slider under the time bar runs from "Wind down" to "Switch on". It scales each category's share by its `energy` score in `public/config.json` (0 = easy watching, 1 = demanding); the middle position leaves your mix exactly as set. Releasing the slider keeps the current card and rebuilds everything after it.
