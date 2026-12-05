@@ -29,6 +29,8 @@ const ICON = {
   save: '<svg viewBox="0 0 24 24"><path d="M6.5 4h11a.5.5 0 0 1 .5.5V20l-6-4-6 4V4.5a.5.5 0 0 1 .5-.5z"/></svg>',
   share: '<svg viewBox="0 0 24 24"><path d="M12 15V3M8 7l4-4 4 4M5 12v7a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-7"/></svg>',
   vol: '<svg viewBox="0 0 24 24"><path d="M4 9.5v5h3.5L12 18.5v-13L7.5 9.5zM15.5 9a4 4 0 0 1 0 6M18 6.5a7.5 7.5 0 0 1 0 11"/></svg>',
+  out: '<svg viewBox="0 0 24 24"><path d="M7 17L17 7M8.5 7H17v8.5"/></svg>',
+  chev: '<svg viewBox="0 0 24 24"><path d="M9 5.5l6.5 6.5L9 18.5"/></svg>',
   mute: '<svg viewBox="0 0 24 24"><path d="M4 9.5v5h3.5L12 18.5v-13L7.5 9.5zM16 9.5l5 5M21 9.5l-5 5"/></svg>',
 };
 
@@ -306,7 +308,7 @@ const srcOf = (id) => sources.find((s) => s.id === id)
   || (String(id).startsWith('course:') ? { id, name: (state.courses || []).find((c) => 'course:' + c.id === id)?.title || 'Course', category: '_course' } : { id, name: id, category: '' });
 const catName = (id) => cats.find((c) => c.id === id)?.name || { _course: 'Course', _do: 'Do', _search: 'Search' }[id] || id;
 const tally = (k, n = 1) => { const T = state.tally || (state.tally = {}), d = T[dayOf()] || (T[dayOf()] = {}); d[k] = (d[k] || 0) + n; };
-const img = (src, fallback) => h('img', { src, alt: '', loading: 'lazy', referrerpolicy: 'no-referrer',
+const img = (src, fallback) => h('img', { src, alt: '', loading: 'lazy', referrerpolicy: 'no-referrer', onload: (e) => e.target.classList.add('in'),
   onerror: (e) => { if (fallback && e.target.src !== fallback) e.target.src = fallback; else e.target.closest('.media')?.classList.add('noimg'); } });
 
 function followPill(sourceId) {
@@ -322,12 +324,14 @@ function paintFollow(b) {
 }
 function toggleFollow(id) {
   state.unfollowed = follows(id) ? [...state.unfollowed, id] : state.unfollowed.filter((x) => x !== id);
-  save();
+  save(); buzz();
   document.querySelectorAll(`.follow[data-src="${id}"]`).forEach(paintFollow);
   if ($('#settings').hidden) rebuildUnseen(); // from a card: reshape the rest of today straight away
 }
 
 const iconBtn = (cls, label, svg, onclick) => h('button', { class: 'icon ' + cls, 'aria-label': label, html: svg, onclick });
+const arrow = () => h('span', { class: 'arr', 'aria-hidden': 'true', html: ICON.out }); // the "opens elsewhere" mark on a link
+const buzz = (ms = 10) => { try { navigator.vibrate?.(ms); } catch { /* not allowed before a tap, or not a phone */ } }; // a short tick under the thumb
 // ---------- YouTube: an upvote here becomes a like on your YouTube account ----------
 // Needs "googleClientId" in config.json. The Google sign-in token lives in memory only (about an hour);
 // likes that could not be sent wait in state.ytQueue and go out the next time a token is available.
@@ -567,7 +571,7 @@ function voteButtons(it) {
   };
   const set = (v) => {
     const was = state.votes[it.id]?.v || 0;
-    if (was === v) delete state.votes[it.id]; else state.votes[it.id] = { v, s: it.sourceId, t: dayOf() };
+    if (was === v) delete state.votes[it.id]; else { state.votes[it.id] = { v, s: it.sourceId, t: dayOf() }; buzz(); }
     save(); paint();
     ytVote(it, was, state.votes[it.id]?.v || 0);
   };
@@ -577,7 +581,7 @@ function voteButtons(it) {
 const isSaved = (id) => state.saved.some((x) => x.id === id);
 function saveButton(it) {
   const b = iconBtn('save', 'Save for later', ICON.save, () => {
-    if (!isSaved(it.id)) nudge(it.sourceId, 0.5);
+    if (!isSaved(it.id)) { nudge(it.sourceId, 0.5); buzz(); }
     state.saved = isSaved(it.id) ? state.saved.filter((x) => x.id !== it.id) : [{ ...it, savedAt: new Date().toISOString() }, ...state.saved];
     save(); paint(); paintSavedBtn();
   });
@@ -585,7 +589,7 @@ function saveButton(it) {
   paint();
   return b;
 }
-const paintSavedBtn = () => $('#saved-btn').classList.toggle('has', state.saved.length > 0);
+const paintSavedBtn = () => { const n = state.saved.length; $('#saved-btn').classList.toggle('has', n > 0); $('#saved-btn span').textContent = n ? `Saved · ${n}` : 'Saved'; };
 let toastTimer;
 function toast(msg) {
   const t = $('#toast'); t.textContent = msg; t.classList.add('show');
@@ -602,7 +606,7 @@ async function share(it) {
 }
 // Podcasts open a Spotify episode search for the title (the Spotify app takes these links over on a phone); YouTube links open the YouTube app the same way.
 const outHref = (it) => (it.type === 'podcast' ? `https://open.spotify.com/search/${encodeURIComponent(it.title.slice(0, 90))}/episodes` : it.url);
-const outLabel = (it) => (it.type === 'article' ? 'Read ↗' : it.type === 'podcast' ? 'Spotify ↗' : it.vimeoId ? 'Vimeo ↗' : 'YouTube ↗');
+const outLabel = (it) => (it.type === 'article' ? 'Read' : it.type === 'podcast' ? 'Spotify' : it.vimeoId ? 'Vimeo' : 'YouTube');
 
 function stopMedia(card) {
   const m = card.querySelector('.media');
@@ -707,8 +711,7 @@ function doCard(it, i, n) {
   const write = h('button', { class: 'lessbtn', style: 'margin:14px auto 0', hidden: true, onclick: () => openNote(it.from) }, 'Or write the step down');
   const el = h('section', { class: 'card card--do', 'data-i': i },
     h('div', {}, h('div', { class: 'meta' }, 'Do, not watch'), head, sub, face, btn, write,
-      h('p', { class: 'note', style: 'margin-top:16px' }, 'While the timer runs, your daily limit stands still.')),
-    h('div', { class: 'count' }, n ? `${i + 1} / ${n}` : `${i + 1}`));
+      h('p', { class: 'note', style: 'margin-top:16px' }, 'While the timer runs, your daily limit stands still.')));
   el._leave = () => { if (timer) stop(false); }; // swiping on ends it, so it cannot be used as free browsing time
   // An "apply" card: when it comes up, tie it to the best thing you properly watched in the last 45 minutes.
   const bind = () => {
@@ -729,7 +732,7 @@ function doCard(it, i, n) {
 function lessonDone(it, btn) {
   const c = (state.courses || []).find((x) => x.id === it.course);
   if (!c || `course:${c.id}:${c.pos}` !== it.id) return;
-  c.pos++; c.doneDay = dayOf(); tally('lesson'); save();
+  c.pos++; c.doneDay = dayOf(); tally('lesson'); save(); buzz(20);
   btn.textContent = 'Done ✓'; btn.disabled = true;
   toast(c.pos >= c.items.length ? 'Course finished' : `Done. Lesson ${c.pos + 1} comes tomorrow.`);
 }
@@ -760,7 +763,7 @@ function openNote(it, after) {
       state.notes = [{ id: Date.now().toString(36), item: { id: it.id, title: it.title, url: it.url, sourceId: it.sourceId, type: it.type }, text, at: new Date().toISOString(), step: 0 }, ...(state.notes || [])].slice(0, 400);
       tally('note'); nudge(it.sourceId, 0.5);
     }
-    save(); close(); toast(old ? 'Note updated' : 'Kept. It comes back to you tomorrow.'); after?.(); syncSoon();
+    save(); close(); buzz(20); toast(old ? 'Note updated' : 'Kept. It comes back to you tomorrow.'); after?.(); syncSoon();
     document.querySelectorAll('.icon.note').forEach((b) => b._paint?.());
   };
   el.replaceChildren(h('div', { class: 'sheet-in' },
@@ -777,7 +780,7 @@ function noteButton(it) {
   paint();
   return b;
 }
-const countOf = (i, n) => h('div', { class: 'count' }, n ? `${i + 1} / ${n}` : `${i + 1}`);
+const countOf = () => null; // cards are no longer numbered
 function recallCard(it, i, n) {
   const body = h('div', {});
   const answer = (a) => {
@@ -853,8 +856,14 @@ function card(it, i, n) {
   const s = srcOf(it.sourceId);
   const kind = { video: 'Video', short: 'Short', article: 'Article', podcast: 'Podcast' }[it.type];
   const isVid = it.type === 'video' || it.type === 'short';
-  const text = h('div', {},
-    h('div', { class: 'meta' }, [catName(s.category), kind, it.score != null && `Fit ${it.score}/10`, newSince(it) && 'New'].filter(Boolean).join('  ·  ')),
+  // Every card is laid out the same way: the picture or video on a stage, the words bottom left, the buttons in a rail down the right.
+  // Behind anything that is not a full-height Short sits a blurred, darkened copy of its own picture.
+  const media = isVid ? videoMedia(it) : it.image ? h('div', { class: 'media' }, img(it.image)) : null;
+  const behind = it.type === 'short' ? null : it.videoId && !it.vimeoId ? `https://i.ytimg.com/vi/${it.videoId}/mqdefault.jpg` : it.image;
+  const toggle = () => el.classList.toggle('open');
+  const cap = h('div', { class: 'cap' },
+    h('div', { class: 'src' }, h('b', {}, it.via ? `${it.via}` : s.name), h('span', {}, [it.via && `in ${s.name}`, ago(it.published)].filter(Boolean).join('  ·  ')), !it.course && followPill(s.id)),
+    h('div', { class: 'meta' }, [catName(s.category), kind, newSince(it) && 'New'].filter(Boolean).join('  ·  ')),
     h('h2', {}, it.title),
     it.why && h('p', { class: 'why' }, it.why), // one line from the scorer on why this is in front of you
     it.type !== 'short' && it.excerpt && !(it.type === 'article' && it.points?.length) && h('p', { class: 'excerpt' }, it.excerpt),
@@ -864,22 +873,29 @@ function card(it, i, n) {
       if (!isBlocked(it)) blocked().push(it.via);
       save(); toast(`Hidden: ${it.via}. Undo in Settings.`); rebuildUnseen();
     } }, `Hide everything from ${it.via}`),
-    it.doc && h('a', { class: 'doc', href: it.doc, target: '_blank', rel: 'noopener noreferrer' }, 'Source document ↗', h('span', {}, hostOf(it.doc))));
-  // A Short shows one quiet line under the video; a tap on that line opens the rest (category, full title, follow) and a second tap folds it away.
-  // A full-length video is kept as quiet: the title and why it is here. A tap opens the description and the takeaways.
-  if (isVid) text.onclick = (e) => { if (!e.target.closest('button, a')) e.currentTarget.parentElement.classList.toggle('open'); };
-  return h('section', { class: `card card--${it.type}${it.course ? ' lesson' : ''}`, 'data-i': i },
-    isVid ? videoMedia(it) : it.image && h('div', { class: 'media' }, img(it.image)),
-    text,
+    it.doc && h('a', { class: 'doc', href: it.doc, target: '_blank', rel: 'noopener noreferrer' }, 'Source document', arrow(), h('span', {}, hostOf(it.doc))),
     it.type === 'podcast' && podcastPlayer(it),
-    h('div', { class: 'foot' },
-      h('span', { class: 'src' }, it.via ? `${it.via}` : s.name, h('span', {}, [it.via && `in ${s.name}`, ago(it.published)].filter(Boolean).join('  ·  '))),
-      it.course ? h('button', { class: 'pill on', onclick: (e) => lessonDone(it, e.currentTarget) }, 'Lesson done') : followPill(s.id),
-      h('div', { class: 'actions' },
-        ...voteButtons(it), h('span', { class: 'gap' }), noteButton(it), saveButton(it),
-        iconBtn('share', 'Share link', ICON.share, () => share(it)),
-        h('a', { class: 'pill out', href: outHref(it), target: '_blank', rel: 'noopener noreferrer', onclick: () => { nudge(it.sourceId, 0.4); save(); } }, outLabel(it)))),
-    h('div', { class: 'count' }, n ? `${i + 1} / ${n}` : `${i + 1}`));
+    (it.course || it.type === 'article') && h('div', { class: 'more' },
+      it.course && h('button', { class: 'pill on', onclick: (e) => lessonDone(it, e.currentTarget) }, 'Lesson done'),
+      it.type === 'article' && h('a', { class: 'pill go out', href: outHref(it), target: '_blank', rel: 'noopener noreferrer', onclick: () => { nudge(it.sourceId, 0.4); save(); } }, 'Read', arrow())));
+  // The words show a few quiet lines. A tap on them opens the rest (description, takeaways, follow); a second tap folds it away.
+  cap.onclick = (e) => { if (!e.target.closest('button, a, input')) toggle(); };
+  const rail = h('div', { class: 'rail' },
+    it.score != null && fitRing(it.score, toggle),
+    ...voteButtons(it), noteButton(it), saveButton(it),
+    iconBtn('share', 'Share link', ICON.share, () => share(it)),
+    it.type !== 'article' && h('a', { class: 'icon out', 'aria-label': `Open in ${outLabel(it)}`, href: outHref(it), target: '_blank', rel: 'noopener noreferrer', html: ICON.out, onclick: () => { nudge(it.sourceId, 0.4); save(); } }));
+  const el = h('section', { class: `card item card--${it.type}${it.course ? ' lesson' : ''}${media ? '' : ' card--bare'}`, 'data-i': i },
+    behind && h('img', { class: 'bg', src: behind, alt: '', loading: 'lazy', referrerpolicy: 'no-referrer', onload: (e) => e.target.classList.add('in'), onerror: (e) => e.target.remove() }),
+    h('div', { class: 'stage' }, media),
+    cap, rail);
+  return el;
+}
+// How well a card fits your goals, as a ring: the arc is the score out of ten. A tap opens the card's "why".
+function fitRing(score, onclick) {
+  const v = Math.max(0, Math.min(10, Number(score) || 0)), c = 2 * Math.PI * 15;
+  return h('button', { class: 'ring', 'aria-label': `Fit ${v} of 10. Show why`, onclick,
+    html: `<svg viewBox="0 0 36 36"><circle cx="18" cy="18" r="15"/><circle class="arc" cx="18" cy="18" r="15" stroke-dasharray="${(c * v / 10).toFixed(1)} ${c.toFixed(1)}" transform="rotate(-90 18 18)"/></svg><b>${v}</b>` });
 }
 function endCard(n) {
   const sub = h('p', { class: 'sub' });
@@ -976,15 +992,22 @@ const NUDGES = [
   'You came for the signal. You have it. Go.',
 ];
 const mixRGB = (a, b, t) => a.map((v, i) => Math.round(v + (b[i] - v) * t));
-function barColour(p) { // green -> yellow at half way -> red at the end
-  const g = [48, 209, 88], y = [255, 214, 10], r = [255, 69, 58];
-  return `rgb(${(p < 0.5 ? mixRGB(g, y, p / 0.5) : mixRGB(y, r, (p - 0.5) / 0.5)).join(',')})`;
+function barColour(p) { // white for most of the day's time, warming to orange, red at the very end
+  const w = [245, 245, 247], o = [255, 122, 26], r = [255, 69, 58];
+  return `rgb(${(p < 0.6 ? w : p < 0.9 ? mixRGB(w, o, (p - 0.6) / 0.3) : mixRGB(o, r, (p - 0.9) / 0.1)).join(',')})`;
 }
-const BAR = 20; // the bar's resting height in px (matches --bar-base in styles.css); the time left is written inside it
-function paintTune() { // the arrow beside refresh folds the two sliders away or brings them back; the choice is remembered
-  const open = !!state.tune;
-  $('#app').classList.toggle('tune-open', open);
-  $('#tune-btn').setAttribute('aria-expanded', open); $('#tune-btn').setAttribute('aria-label', open ? 'Hide the mood sliders' : 'Show the mood sliders');
+const BAR = 3; // the hairline's resting height in px (matches --bar-base in styles.css)
+// The menu: one button top right opens a sheet with the time left, search, saved, new cards, settings and the two sliders.
+function openMenu() {
+  if (locked) return;
+  const m = $('#menu'); m.classList.remove('closing'); m.hidden = false; $('#menu-btn').setAttribute('aria-expanded', 'true'); paintBar();
+}
+function closeMenu(now) {
+  const m = $('#menu'); if (m.hidden) return;
+  $('#menu-btn').setAttribute('aria-expanded', 'false');
+  if (now === true) { m.hidden = true; m.classList.remove('closing'); return; }
+  m.classList.add('closing'); // slides away, then goes
+  setTimeout(() => { if (m.classList.contains('closing')) { m.hidden = true; m.classList.remove('closing'); } }, 200);
 }
 function paintBar() {
   const used = state.day.usedMs, left = Math.max(0, allowanceMs() - used);
@@ -993,7 +1016,8 @@ function paintBar() {
   // Last two minutes (less on a very short limit): the bar grows downward, slowly at first, until it covers the whole screen.
   const win = Math.min(120000, allowanceMs() * 0.2);
   const f = left >= win ? 0 : 1 - left / win;
-  const height = BAR + Math.pow(f, 1.6) * ($('#app').clientHeight - BAR);
+  const thick = BAR + 5 * Math.max(0, (p - 0.5) / 0.5); // a hairline for the first half of the day's time, thickening through the second
+  const height = thick + Math.pow(f, 1.6) * ($('#app').clientHeight - thick);
   root.setProperty('--bar-h', height.toFixed(1) + 'px');
   root.setProperty('--p', (p * 100).toFixed(2) + '%');
   root.setProperty('--bar-c', barColour(p));
@@ -1006,6 +1030,10 @@ function paintBar() {
   $('#bar-count').textContent = short;
   $('#timeleft').textContent = short + (cfg.testMode ? '  ·  test mode' : '');
   $('#timeleft').style.opacity = f > 0 ? 0 : 1; // once the bar starts to grow it carries its own countdown
+  if (!$('#menu').hidden) {
+    $('#menu-left').textContent = short;
+    $('#menu-used').textContent = `${Math.round(used / 60000)} min used of ${span(allowanceMin())}`;
+  }
 }
 // ---------- Clips: a paperclip in a fedora who tells you how much of the day's time is gone ----------
 const NAG_AT = [25, 50, 75, 90, 95]; // percent of the daily limit
@@ -1115,8 +1143,8 @@ function lock() {
   playing.forEach((a) => a.pause());
   watcher?.disconnect();
   $('#feed').replaceChildren(); // removes every player
-  $('#settings').hidden = true; $('#story').hidden = true; $('#story').replaceChildren(); $('#gear').hidden = true; $('#saved-btn').hidden = true; $('#bar').hidden = true;
-  $('#refresh-btn').hidden = true; $('#tune-btn').hidden = true; $('#timeleft').hidden = true; $('#mood').hidden = true; $('#blend').hidden = true; $('#search-btn').hidden = true; closeSearch();
+  $('#settings').hidden = true; $('#story').hidden = true; $('#story').replaceChildren(); $('#bar').hidden = true;
+  closeMenu(true); $('#menu-btn').hidden = true; $('#timeleft').hidden = true; closeSearch();
   const left = h('b', {}, untilMidnight());
   const el = $('#lock');
   el.replaceChildren(...[h('div', { class: 'big' }, NUDGES[Math.floor(Math.random() * NUDGES.length)]),
@@ -1127,8 +1155,8 @@ function lock() {
 function startDay() {
   ensureDay();
   locked = false;
-  $('#lock').hidden = true; $('#gear').hidden = false; $('#saved-btn').hidden = false; $('#bar').hidden = false;
-  $('#refresh-btn').hidden = false; $('#tune-btn').hidden = false; $('#timeleft').hidden = false; $('#mood').hidden = false; $('#blend').hidden = !instaMix(); $('#search-btn').hidden = false;
+  $('#lock').hidden = true; $('#bar').hidden = false;
+  $('#menu-btn').hidden = false; $('#timeleft').hidden = false; $('#blend').hidden = !instaMix();
   paintSavedBtn();
   paintBar();
   if (state.day.usedMs >= allowanceMs()) lock(); else renderFeed();
@@ -1248,7 +1276,7 @@ function newYouBox() {
       state.profile && h('p', { class: 'limits', style: 'margin-top:10px' }, ...f.flatMap((x, i) => (i ? [h('br'), x] : [x]))),
       state.profile && h('p', { class: 'note', style: 'margin-top:6px' }, `Profile applied ${ago(state.profile.at)}.`),
       h('button', { class: 'link-row', onclick: async () => { try { const t = await interviewPrompt(); if (!(await copyText(t, 'Prompt copied. Paste it into Claude.'))) showText(t); } catch { toast("Couldn't load the prompt"); } } },
-        h('span', {}, '1. Copy the interview', h('small', {}, 'Paste it into a new Claude chat and answer the questions')), h('span', { class: 'chev' }, '›')),
+        h('span', {}, '1. Copy the interview', h('small', {}, 'Paste it into a new Claude chat and answer the questions')), h('span', { class: 'chev', html: ICON.chev })),
       h('p', { class: 'note', style: 'margin:14px 0 8px' }, '2. Paste the code Claude gives you'),
       area, err,
       h('button', { class: 'pill', style: 'margin-top:10px', onclick: () => {
@@ -1256,7 +1284,7 @@ function newYouBox() {
         catch (e) { err.textContent = e.message; err.hidden = false; }
       } }, 'Apply'),
       h('button', { class: 'link-row', style: 'margin-top:14px', onclick: async () => { const t = exportData(); if (!(await copyText(t, 'Copied. Paste it into the same Claude chat.'))) showText(t); } },
-        h('span', {}, '3. Review every few weeks', h('small', {}, 'Copies your votes, saves and topics for Claude to update the profile')), h('span', { class: 'chev' }, '›')),
+        h('span', {}, '3. Review every few weeks', h('small', {}, 'Copies your votes, saves and topics for Claude to update the profile')), h('span', { class: 'chev', html: ICON.chev })),
     ].filter(Boolean));
   };
   paint();
@@ -1301,7 +1329,7 @@ function notesBox() {
       h('div', { class: 'title', style: 'font-size:16px' }, n.text),
       h('div', { class: 'by' }, [n.item?.title, ago(n.at), n.done ? 'done' : n.dropped ? 'dropped' : (n.step || 0) >= RECALL_DAYS.length ? 'kept' : recallDue(n) ? 'due back now' : `back ${RECALL_DAYS[n.step || 0]}d after writing`].filter(Boolean).join('  ·  ')),
       h('div', { class: 'actions' },
-        n.item?.url && h('a', { class: 'pill out', href: n.item.url, target: '_blank', rel: 'noopener noreferrer' }, 'Open ↗'),
+        n.item?.url && h('a', { class: 'pill out', href: n.item.url, target: '_blank', rel: 'noopener noreferrer' }, 'Open', arrow()),
         h('span', { class: 'gap' }),
         h('button', { class: 'pill', onclick: () => { state.notes = state.notes.filter((x) => x.id !== n.id); save(); paint(); syncSoon(); } }, 'Remove'))))
       : [h('p', { class: 'note' }, 'No notes yet.')]));
@@ -1394,7 +1422,7 @@ function paintBackup() {
     return box.replaceChildren(
       h('p', { class: 'note' }, `Keeps a private copy of your votes, notes, goals and settings in your own private GitHub repository (${cfg.sync.repo}), so a new phone or a cleared browser loses nothing, and so the weekly review has something to read. It needs a key that only opens that one repository:`),
       h('ol', { class: 'steps' },
-        h('li', {}, 'Open ', h('a', { href: 'https://github.com/settings/personal-access-tokens/new', target: '_blank', rel: 'noopener noreferrer' }, 'GitHub: new fine-grained token ↗'), ' and sign in.'),
+        h('li', {}, 'Open ', h('a', { href: 'https://github.com/settings/personal-access-tokens/new', target: '_blank', rel: 'noopener noreferrer' }, 'GitHub: new fine-grained token', arrow()), ' and sign in.'),
         h('li', {}, 'Name it Pit Stop backup. Expiration: the longest offered.'),
         h('li', {}, `Repository access: Only select repositories, then ${cfg.sync.repo.split('/')[1]}.`),
         h('li', {}, 'Permissions, Repository, Contents: Read and write. Nothing else.'),
@@ -1492,7 +1520,7 @@ function renderSettings(open) { // open: the group to show unfolded ('you', 'pro
   const asked = (id) => (state.want || []).some((w) => w.channelId === id);
   const openId = typeof open === 'string' ? open : (!el.hidden && el.querySelector('details.grp[open]')?.dataset.g) || '';
   const group = (id, title, hint, ...kids) => h('details', { class: 'grp', name: 'grp', 'data-g': id, open: openId === id },
-    h('summary', {}, h('span', {}, title, h('small', {}, hint)), h('span', { class: 'chev' }, '›')), ...kids.flat().filter(Boolean));
+    h('summary', {}, h('span', {}, title, h('small', {}, hint)), h('span', { class: 'chev', html: ICON.chev })), ...kids.flat().filter(Boolean));
   const nNotes = (state.notes || []).filter((n) => !n.dropped).length;
   el.replaceChildren(...[
     h('header', {}, h('h1', {}, PREVIEW ? 'Settings · preview' : 'Settings'), h('button', { class: 'done', onclick: () => { el.hidden = true; if (snapshot() !== before) rebuildUnseen(); } }, 'Done')),
@@ -1505,7 +1533,7 @@ function renderSettings(open) { // open: the group to show unfolded ('you', 'pro
       newYouBox(),
       taste && h('h3', {}, 'Old you'),
       taste && h('button', { class: 'link-row', onclick: () => { el.hidden = true; renderStory(); } },
-        h('span', {}, 'Your Instagram, distilled', h('small', {}, `${num(taste.likes)} likes and ${num(taste.saves)} saves, imported ${ago(taste.generatedAt)}`)), h('span', { class: 'chev' }, '›'))),
+        h('span', {}, 'Your Instagram, distilled', h('small', {}, `${num(taste.likes)} likes and ${num(taste.saves)} saves, imported ${ago(taste.generatedAt)}`)), h('span', { class: 'chev', html: ICON.chev }))),
     group('progress', 'Progress', `${nNotes} ${nNotes === 1 ? 'note' : 'notes'}${state.reviewData?.id ? ' · review of ' + tidy(state.reviewData.id, 12) : ''}`,
       h('h3', {}, 'Your week'),
       weekBox(),
@@ -1659,7 +1687,7 @@ function renderSaved() {
     h('a', { class: 'title', href: it.url, target: '_blank', rel: 'noopener noreferrer' }, it.title),
     h('div', { class: 'by' }, `${srcOf(it.sourceId).name}  ·  saved ${ago(it.savedAt)}`),
     h('div', { class: 'actions' },
-      h('a', { class: 'pill out', href: outHref(it), target: '_blank', rel: 'noopener noreferrer' }, outLabel(it)),
+      h('a', { class: 'pill out', href: outHref(it), target: '_blank', rel: 'noopener noreferrer' }, outLabel(it), arrow()),
       iconBtn('share', 'Share link', ICON.share, () => share(it)),
       h('span', { class: 'gap' }),
       h('button', { class: 'pill', onclick: () => { state.saved = state.saved.filter((x) => x.id !== it.id); save(); paintSavedBtn(); renderSaved(); renderFeed(); } }, 'Remove')));
@@ -1790,15 +1818,22 @@ async function boot() {
     save(); rebuildUnseen();
     toast(state.blend > 0.6 ? 'Mostly the new you coming up' : state.blend < 0.4 ? 'Mostly the old you coming up' : 'Half old you, half new you coming up');
   };
-  $('#search-btn').onclick = () => renderSearch();
-  $('#gear').onclick = renderSettings;
-  $('#saved-btn').onclick = renderSaved;
+  const leave = (fn) => () => { closeMenu(true); fn(); }; // a choice in the menu shuts it and goes
+  $('#search-btn').onclick = leave(() => renderSearch());
+  $('#gear').onclick = leave(() => renderSettings());
+  $('#saved-btn').onclick = leave(renderSaved);
+  $('#refresh-btn').onclick = leave(refreshDeck);
   $('#clips').onclick = hideNag; // tap him and he goes
   $('#ask').onclick = () => { $('#ask').classList.remove('show'); if ($('#ask')._it) openNote($('#ask')._it); };
-  $('#refresh-btn').onclick = refreshDeck;
-  $('#refresh-btn').hidden = locked; $('#tune-btn').hidden = locked;
-  $('#tune-btn').onclick = () => { state.tune = !state.tune; save(); paintTune(); };
-  paintTune();
+  $('#menu-btn').hidden = locked;
+  $('#menu-btn').onclick = () => ($('#menu').hidden ? openMenu() : closeMenu());
+  { // the sheet shuts on a tap outside it, or a swipe down on it (not on a slider)
+    const m = $('#menu'), inner = m.querySelector('.menu-in');
+    let y0 = null;
+    m.onclick = (e) => { if (e.target === m) closeMenu(); };
+    inner.addEventListener('touchstart', (e) => { y0 = e.target.closest('input') ? null : e.touches[0].clientY; }, { passive: true });
+    inner.addEventListener('touchmove', (e) => { if (y0 !== null && e.touches[0].clientY - y0 > 60) { y0 = null; closeMenu(); } }, { passive: true });
+  }
   { // pull down on the first card to refresh
     const feedEl = $('#feed'), pull = $('#pull');
     let y0 = null, dy = 0;

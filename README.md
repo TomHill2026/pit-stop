@@ -77,7 +77,7 @@ Reads an Instagram "Download your information" export (HTML format) and writes `
 
 ## Search and your topics
 
-The magnifier opens search. It looks through what is already in `feed.json` and has its own budget (`searchMinutes` in `public/config.json`, 10 by default) inside the daily allowance.
+Search (in the menu, top right) opens search. It looks through what is already in `feed.json` and has its own budget (`searchMinutes` in `public/config.json`, 10 by default) inside the daily allowance.
 
 Any search has one button: **Add** (or **Remove**). Settings → Your topics lists everything added, with how many cards each has in the feed, and has its own Add box.
 
@@ -137,7 +137,7 @@ Settings → Feed order is a five-step slider from Most relevant to Most recent.
 
 ## Mood slider
 
-The time left is written inside the coloured bar at the top. The arrow to the left of the refresh button unfolds two sliders and folds them away again; the app remembers which you left it on. The first slider runs from "Wind down" to "Switch on". It scales each category's share by its `energy` score in `public/config.json` (0 = easy watching, 1 = demanding); the middle position leaves your mix exactly as set. Releasing the slider keeps the current card and rebuilds everything after it.
+The time left is written small at the top left, under a hairline that fills as the day's time is used; the line thickens through the second half and turns from white to orange, then takes over the screen in red for the last two minutes. The one button at the top right opens a sheet: the time left, Search, Saved, New cards, Settings, and two sliders. The first slider runs from "Wind down" to "Switch on". It scales each category's share by its `energy` score in `public/config.json` (0 = easy watching, 1 = demanding); the middle position leaves your mix exactly as set. Releasing the slider keeps the current card and rebuilds everything after it.
 
 ## Old you ↔ New you slider
 
@@ -145,7 +145,7 @@ The second slider blends two mixes: at "New you" you get the Daily mix from Sett
 
 ## Autoplay and sound
 
-Videos start by themselves about half a second after a card settles on screen, and stop when you swipe away. Sound is off every time the app opens. Tap a video near its edges to turn sound on; it stays on for the rest of that visit, and another tap there mutes it again. Tap the middle of a video to pause it, and tap anywhere on it to carry on. Press and hold a video to pause it until you let go. A web page cannot read the phone's silent switch or volume buttons, so those do not change anything. The in-card player has no scrubber; "YouTube ↗" opens the full player. The player is cropped a little above and below so YouTube's title bar and buttons stay out of view and only the picture shows; the title is on the card underneath. Shorts fill the whole card: one line of text sits at the bottom left (source and title) and the buttons run down the right edge. Tap that line to open the full title, category and Following button; tap again to fold it away. A full-length video is kept as quiet: the picture runs edge to edge, with the title, the channel and (when it has one) the "Why" line under it; tap the words to open its description, takeaways and Following button. Podcasts still need a tap. With `"youtubeAccount": true` in `public/config.json` videos play through youtube.com, so someone signed in to YouTube in the same browser gets their Premium benefits and the watch is added to their YouTube history; set it to `false` for the no-cookie player. Set `"autoplay": false` in `public/config.json` to go back to tap-to-play.
+Videos start by themselves about half a second after a card settles on screen, and stop when you swipe away. Sound is off every time the app opens. Tap a video near its edges to turn sound on; it stays on for the rest of that visit, and another tap there mutes it again. Tap the middle of a video to pause it, and tap anywhere on it to carry on. Press and hold a video to pause it until you let go. A web page cannot read the phone's silent switch or volume buttons, so those do not change anything. The in-card player has no scrubber; the arrow at the foot of the button rail opens the full player. The player is cropped a little above and below so YouTube's title bar and buttons stay out of view and only the picture shows; the title is on the card underneath. Every card is laid out the same way: the picture or video, the words at the bottom left (source, category, title, and the "Why" line when it has one) and the buttons in a rail down the right (a ring showing the fit score out of ten, vote, note, save, share, open). Shorts fill the whole card. A full-length video, an article's picture or a podcast's cover sits edge to edge over a blurred, darkened copy of itself, so there is no empty black band. Tap the words to open the rest (description, takeaways, Following); tap again to fold them away. An article with no picture puts its headline in the middle. Podcasts still need a tap. With `"youtubeAccount": true` in `public/config.json` videos play through youtube.com, so someone signed in to YouTube in the same browser gets their Premium benefits and the watch is added to their YouTube history; set it to `false` for the no-cookie player. Set `"autoplay": false` in `public/config.json` to go back to tap-to-play.
 
 ## YouTube likes
 
@@ -223,6 +223,10 @@ Three things teach the feed, and all of what they learn stays on the phone, on y
 ## Backup
 
 Settings → Backup and accounts. The phone keeps a private copy of its saved state (votes, notes, goals, settings, what you have already been shown) in a private GitHub repository of yours, named in `"sync"` in `public/config.json`. It needs a fine-grained access token that can read and write the contents of that one repository and nothing else; the screen lists the steps. The token stays on the phone, apart from everything else, and is never part of the backup. The app backs up by itself a few times a day while in use, and after notes and goals change. "Restore" replaces what is on the phone with the backup; time already used today is kept, so a restore is not a fresh allowance. On a new phone, pasting the token finds the existing backup and offers to restore it.
+
+## Look
+
+One font is shipped with the app (`public/inter-latin.woff2`, Inter, SIL Open Font License) so it looks the same on every phone. Text comes in five sizes plus one for big numbers, all set at the top of `public/styles.css` (`--fs-1` to `--fs-5`, `--fs-d`). Orange is the only accent colour; red is kept for time running out. Pictures fade in, sheets slide, buttons give under the thumb, and a vote, save, note or follow gives a short vibration on phones that allow it. Cards are no longer numbered.
 
 ## Settings
 
