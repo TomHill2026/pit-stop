@@ -285,3 +285,13 @@ html, body, #feed { overscroll-behavior-y: contain; } /* our own pull-to-refresh
 .bars.week .track { position: relative; overflow: visible; }
 .bars.week .track b { position: absolute; top: -4px; bottom: -4px; width: 2px; margin-left: -1px; background: var(--text); border-radius: 1px; }
 .bars.week .bar-row.over .track i { background: var(--accent); }
+
+/* ---------- Clips, the paperclip with opinions: comes up bottom right as the day's time runs down ---------- */
+#clips { position: absolute; z-index: 35; right: 0; bottom: 0; max-width: 100%; display: flex; align-items: flex-end; justify-content: flex-end; padding-left: 14px; transform: translateY(112%); transition: transform 0.55s cubic-bezier(0.3, 1.5, 0.5, 1); pointer-events: none; -webkit-tap-highlight-color: transparent; }
+#clips.show { transform: none; pointer-events: auto; }
+#clips-say { position: relative; margin: 0 -14px 122px 0; max-width: 224px; padding: 12px 15px; border-radius: 18px; background: #fff; color: #000; font-size: 15px; font-weight: 700; line-height: 1.25; letter-spacing: -0.01em; text-wrap: pretty; box-shadow: 0 10px 34px rgba(0, 0, 0, 0.55); }
+#clips-say::after { content: ""; position: absolute; right: 16px; bottom: -8px; width: 18px; height: 18px; border-radius: 3px; background: #fff; transform: rotate(45deg); }
+#clips svg { flex: none; width: 150px; height: auto; margin: 0 2px -4px 0; filter: drop-shadow(0 6px 14px rgba(0, 0, 0, 0.6)); transform-origin: 60% 100%; }
+#clips.show svg { animation: clips-sway 2.6s ease-in-out infinite; }
+@keyframes clips-sway { 0%, 100% { transform: rotate(-3deg); } 50% { transform: rotate(3deg); } }
+@media (prefers-reduced-motion: reduce) { #clips { transition: none; } #clips.show svg { animation: none; } }

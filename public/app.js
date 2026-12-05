@@ -827,8 +827,9 @@ function paintBar() {
   const used = state.day.usedMs, left = Math.max(0, allowanceMs() - used);
   const p = Math.min(1, used / allowanceMs());
   const root = document.documentElement.style, bar = $('#bar');
-  // Last 5%: the bar grows downward, slowly at first, until it covers the whole screen at 100%.
-  const f = p <= 0.95 ? 0 : (p - 0.95) / 0.05;
+  // Last two minutes (less on a very short limit): the bar grows downward, slowly at first, until it covers the whole screen.
+  const win = Math.min(120000, allowanceMs() * 0.2);
+  const f = left >= win ? 0 : 1 - left / win;
   const height = BAR + Math.pow(f, 1.6) * ($('#app').clientHeight - BAR);
   root.setProperty('--bar-h', height.toFixed(1) + 'px');
   root.setProperty('--p', (p * 100).toFixed(2) + '%');
@@ -842,6 +843,47 @@ function paintBar() {
   $('#bar-count').textContent = short;
   $('#timeleft').textContent = short + (cfg.testMode ? '  ·  test mode' : '');
   $('#timeleft').style.opacity = f > 0 ? 0 : 1; // once the bar starts to grow it carries its own countdown
+}
+// ---------- Clips: a paperclip in a fedora who tells you how much of the day's time is gone ----------
+const NAG_AT = [25, 50, 75, 90, 95]; // percent of the daily limit
+const NAGS = {
+  25: ["{t} gone, boss. I got more clips than you got excuses. Keep it short.",
+    "Ay. {t} on the feed already. Empires ain't built with thumbs.",
+    "A quarter of today's ration, gone. That's {t} you ain't gettin' back. Capisce?",
+    "{t}. I'm just sayin', the guys who run things ain't watchin' this. They're bein' watched."],
+  50: ["Halfway, wise guy. {t}. You plannin' the empire or buildin' it?",
+    "{t}. Half the clip's empty and you ain't hit nothin' yet.",
+    "Fifty percent. All this plannin', and who's doin' the work? Not you. Not for {t}.",
+    "{t} of your one life, boss. I counted. I'm good with clips and I'm good with numbers."],
+  75: ["{t}. Three quarters down. The real work's outside, and it's gettin' impatient.",
+    "I'm reloadin'. You should be too. {left} left, then go do some real shit.",
+    "Seventy-five percent. Know who scrolls this much? Guys who work for other guys.",
+    "{t}, boss. You coulda made the ask by now. Twice."],
+  90: ["Ninety percent. {left} left. Start walkin' to the door, nice and slow.",
+    "{t} today. That proposal ain't gonna send itself. Fuggedaboutit and go.",
+    "{left}. Finish what you're watchin' and get outta here. I ain't jokin'. I got clips."],
+  95: ["Last warnin'. {left}. Put the phone down and nobody's empire gets hurt.",
+    "Ninety-five. I ain't askin' again. Go put in the work.",
+    "{left} and I close this joint myself. Go build somethin', boss."],
+};
+const spoken = (ms) => {
+  const m = Math.max(1, Math.round(ms / 60000)), hh = Math.floor(m / 60), mm = m % 60;
+  return [hh && `${hh} hour${hh > 1 ? 's' : ''}`, (mm || !hh) && `${mm} minute${mm > 1 ? 's' : ''}`].filter(Boolean).join(' ');
+};
+let nagTimer;
+function hideNag() { clearTimeout(nagTimer); $('#clips').classList.remove('show'); }
+function nag() {
+  const d = state.day, pct = d.usedMs / allowanceMs() * 100;
+  const at = NAG_AT.filter((n) => pct >= n).pop() || 0;
+  if (at < (d.nag || 0)) d.nag = at; // the timer was reset or the limit raised: the later ones can come round again
+  if (at <= (d.nag || 0)) return;
+  d.nag = at; save();
+  if (cfg.mascot === false || locked || $('#bar').classList.contains('final')) return;
+  const lines = NAGS[at], line = lines[Math.floor(Math.random() * lines.length)];
+  $('#clips-say').textContent = line.replace('{t}', spoken(d.usedMs)).replace('{left}', spoken(allowanceMs() - d.usedMs));
+  $('#clips').classList.add('show');
+  try { navigator.vibrate?.(40); } catch { /* not allowed before a tap */ }
+  clearTimeout(nagTimer); nagTimer = setTimeout(hideNag, 9000);
 }
 function limitBox() { // the daily limit, and an optional plan that lowers it a little every day
   const pct = (r) => r.style.setProperty('--v', (r.value - r.min) / ((r.max - r.min) || 1) * 100 + '%');
@@ -898,6 +940,7 @@ function untilMidnight() {
 }
 function lock() {
   locked = true;
+  hideNag();
   playing.forEach((a) => a.pause());
   watcher?.disconnect();
   $('#feed').replaceChildren(); // removes every player
@@ -941,6 +984,7 @@ function tick() {
   }
   if ((sinceSave += dt) >= 5000) { sinceSave = 0; save(); }
   paintBar();
+  if ($('#bar').classList.contains('final')) hideNag(); else nag();
   if (state.day.usedMs >= allowanceMs()) { save(); lock(); }
 }
 
@@ -1364,6 +1408,7 @@ async function boot() {
   $('#search-btn').onclick = () => renderSearch();
   $('#gear').onclick = renderSettings;
   $('#saved-btn').onclick = renderSaved;
+  $('#clips').onclick = hideNag; // tap him and he goes
   $('#refresh-btn').onclick = refreshDeck;
   $('#refresh-btn').hidden = locked; $('#tune-btn').hidden = locked;
   $('#tune-btn').onclick = () => { state.tune = !state.tune; save(); paintTune(); };
