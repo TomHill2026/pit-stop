@@ -61,6 +61,10 @@ function load() {
   }
 }
 const save = () => localStorage.setItem(KEY, JSON.stringify(state));
+// Work that can wait a moment is kept out of the swipe itself: it runs once the page has gone quiet.
+const whenIdle = (fn, ms = 600) => (window.requestIdleCallback ? requestIdleCallback(fn, { timeout: ms + 900 }) : setTimeout(fn, ms));
+let savePending = false;
+const saveSoon = () => { if (savePending) return; savePending = true; whenIdle(() => { savePending = false; save(); }); };
 const follows = (id) => !state.unfollowed.includes(id);
 // The daily limit: set in Settings (state.limit), else config.json's. An optional plan (state.wean) takes a little off every day
 // until it reaches the goal: { on, from: 'YYYY-MM-DD', step: minutes a day, goal: minutes }.
@@ -351,7 +355,7 @@ const srcOf = (id) => sources.find((s) => s.id === id)
   || (String(id).startsWith('course:') ? { id, name: (state.courses || []).find((c) => 'course:' + c.id === id)?.title || 'Course', category: '_course' } : { id, name: id, category: '' });
 const catName = (id) => cats.find((c) => c.id === id)?.name || { _course: 'Course', _do: 'Do', _search: 'Search' }[id] || id;
 const tally = (k, n = 1) => { const T = state.tally || (state.tally = {}), d = T[dayOf()] || (T[dayOf()] = {}); d[k] = (d[k] || 0) + n; };
-const img = (src, fallback) => h('img', { src, alt: '', loading: 'lazy', referrerpolicy: 'no-referrer', onload: (e) => e.target.classList.add('in'),
+const img = (src, fallback) => h('img', { src, alt: '', loading: 'lazy', decoding: 'async', referrerpolicy: 'no-referrer', onload: (e) => e.target.classList.add('in'),
   onerror: (e) => { if (fallback && e.target.src !== fallback) e.target.src = fallback; else e.target.closest('.media')?.classList.add('noimg'); } });
 
 function followPill(sourceId) {
@@ -906,7 +910,7 @@ function card(it, i, n) {
   // Every card is laid out the same way: the picture or video on a stage, the words bottom left, the buttons in a rail down the right.
   // Behind anything that is not a full-height Short sits a blurred, darkened copy of its own picture.
   const media = isVid ? videoMedia(it) : it.image ? h('div', { class: 'media' }, img(it.image)) : null;
-  const behind = it.type === 'short' ? null : it.videoId && !it.vimeoId ? `https://i.ytimg.com/vi/${it.videoId}/mqdefault.jpg` : it.image;
+  const back = media && it.type !== 'short' ? h('canvas', { class: 'bg', width: 36, height: 64, 'aria-hidden': 'true' }) : null;
   const toggle = () => el.classList.toggle('open');
   const cap = h('div', { class: 'cap' },
     h('div', { class: 'src' }, h('b', {}, it.via ? `${it.via}` : s.name), h('span', {}, [it.via && `in ${s.name}`, ago(it.published)].filter(Boolean).join('  ·  ')), !it.course && followPill(s.id)),
@@ -934,10 +938,28 @@ function card(it, i, n) {
     iconBtn('share', 'Share link', ICON.share, () => share(it)),
     it.type !== 'article' && h('a', { class: 'icon out', 'aria-label': `Open in ${outLabel(it)}`, href: outHref(it), target: '_blank', rel: 'noopener noreferrer', html: ICON.out, onclick: () => openedOut(it) }));
   const el = h('section', { class: `card item card--${it.type}${it.course ? ' lesson' : ''}${media ? '' : ' card--bare'}`, 'data-i': i },
-    behind && h('img', { class: 'bg', src: behind, alt: '', loading: 'lazy', referrerpolicy: 'no-referrer', onload: (e) => e.target.classList.add('in'), onerror: (e) => e.target.remove() }),
+    back,
     h('div', { class: 'stage' }, media),
     cap, rail);
+  // the backdrop is drawn from the card's own picture when that has loaded ("load" does not bubble, so it is caught on the way down)
+  if (back) el.addEventListener('load', (e) => { if (e.target.matches?.('.media img')) paintBackdrop(back, e.target, !!it.videoId && !it.vimeoId); }, true);
   return el;
+}
+// The soft, darkened copy of a card's picture that sits behind it. It is painted once, very small, and stretched to fill the
+// card, so it costs nothing while you swipe. (A live blur on every card made swiping stutter on a phone.)
+function paintBackdrop(canvas, pic, youtube) {
+  try {
+    const c = canvas.getContext('2d'), W = canvas.width, H = canvas.height, w = pic.naturalWidth;
+    let hh = pic.naturalHeight, top = 0;
+    if (!w || !hh) return;
+    if (youtube && Math.abs(w / hh - 4 / 3) < 0.02) { top = hh * 0.125; hh *= 0.75; } // YouTube's 4:3 thumbnails carry black bars above and below the picture
+    const k = Math.max(W / w, H / hh) * 1.25; // fill the card, running a little over the edges so the blur has picture to draw on
+    c.clearRect(0, 0, W, H);
+    if (typeof c.filter === 'string') c.filter = 'blur(3px) brightness(0.4) saturate(1.3)';
+    c.drawImage(pic, 0, top, w, hh, (W - w * k) / 2, (H - hh * k) / 2, w * k, hh * k);
+    if (typeof c.filter !== 'string') { c.fillStyle = 'rgba(0, 0, 0, 0.6)'; c.fillRect(0, 0, W, H); } // no canvas filters here: darken it at least
+    canvas.classList.add('in');
+  } catch { /* a picture that cannot be drawn leaves the plain dark card */ }
 }
 // How well a card fits your goals, as a ring: the arc is the score out of ten, and its colour says the same thing at a glance
 // (red: not really, up to 3; yellow: middling, 4 to 6; green: a strong fit, 7 and over). A tap opens the card's "why".
@@ -972,16 +994,20 @@ function autoplaySoon(cardEl) {
 function nowCurrent(cardEl) {
   for (const other of cardEl.parentElement.children) if (other !== cardEl) { stopMedia(other); other._leave?.(); }
   autoplaySoon(cardEl);
+  // fetch the pictures of the next two cards (and the one before) now, so they are already there when you swipe
+  for (const near of [cardEl.nextElementSibling, cardEl.nextElementSibling?.nextElementSibling, cardEl.previousElementSibling]) {
+    near?.querySelectorAll('img[loading="lazy"]').forEach((im) => { im.loading = 'eager'; });
+  }
 }
 function leftView(cardEl) { if (autoCard === cardEl) clearTimeout(autoTimer); stopMedia(cardEl); cardEl._leave?.(); }
 const stopFeedMedia = () => { clearTimeout(autoTimer); document.querySelectorAll('#feed .card').forEach(stopMedia); };
 
-let watcher;
+let watcher, extending = false;
 // Endless mode: when the last few cards come into view, deal another batch to the same mix and add it underneath.
 // Time is the only limit. If nothing unseen is left, an end card appears instead.
 function extendDeck() {
   const d = state.day;
-  if (locked || d.exhausted) return;
+  if (locked || d.exhausted || d.pos < d.deck.length - 5) return;
   const start = d.deck.length;
   const built = buildDeck(`${d.date}+${start}`, cfg.deckSize, !!(cfg.endless || cfg.testMode));
   const more = built.length ? extras(built, `${d.date}+${start}`, false) : built;
@@ -1016,8 +1042,8 @@ function renderFeed() {
   watcher = new IntersectionObserver((entries) => {
     for (const e of entries) {
       if (e.isIntersecting && e.intersectionRatio >= 0.6) {
-        state.day.pos = +e.target.dataset.i; state.day.max = Math.max(state.day.max ?? 0, state.day.pos); save(); e.target._paint?.();
-        if (cfg.endless && state.day.pos >= state.day.deck.length - 5) extendDeck();
+        state.day.pos = +e.target.dataset.i; state.day.max = Math.max(state.day.max ?? 0, state.day.pos); saveSoon(); e.target._paint?.();
+        if (cfg.endless && state.day.pos >= state.day.deck.length - 5 && !extending) { extending = true; whenIdle(() => { extending = false; extendDeck(); }, 900); } // the next batch is built after the swipe, not during it
         settle(state.day.deck[state.day.pos]);
         nowCurrent(e.target);
       } else if (e.intersectionRatio < 0.3) leftView(e.target);
@@ -1068,21 +1094,28 @@ function paintBar() {
   const f = left >= win ? 0 : 1 - left / win;
   const thick = BAR + 5 * Math.max(0, (p - 0.5) / 0.5); // a hairline for the first half of the day's time, thickening through the second
   const height = thick + Math.pow(f, 1.6) * ($('#app').clientHeight - thick);
-  root.setProperty('--bar-h', height.toFixed(1) + 'px');
-  root.setProperty('--p', (p * 100).toFixed(2) + '%');
-  root.setProperty('--bar-c', barColour(p));
+  // These are set on the bar itself, and only when they have changed. (Set on the whole page every second, they made the
+  // browser re-style every card every second, which showed up as stutter while swiping.)
+  const put = (el, k, v) => { if (el.style.getPropertyValue(k) !== v) el.style.setProperty(k, v); };
+  const say = (el, v) => { if (el.textContent !== v) el.textContent = v; };
+  const colour = barColour(p);
+  put(bar, '--bar-h', (f > 0 ? height.toFixed(1) : (Math.round(height * 2) / 2).toFixed(1)) + 'px');
+  put(bar, '--s', p.toFixed(4));
+  put(bar, '--bar-c', colour);
   bar.classList.toggle('final', f > 0);
   bar.classList.toggle('talk', height > 150);
   bar.setAttribute('aria-valuenow', Math.round(p * 100));
-  $('#bar-quote').textContent = NUDGES[Math.floor(used / 10000) % NUDGES.length];
+  say($('#bar-quote'), NUDGES[Math.floor(used / 10000) % NUDGES.length]);
   const mins = Math.ceil(left / 60000);
   const short = left > 60000 ? (mins > 90 ? `${Math.floor(mins / 60)} h ${mins % 60} min left` : `${mins} min left`) : `${Math.ceil(left / 1000)} sec left`;
-  $('#bar-count').textContent = short;
-  $('#timeleft').textContent = short + (cfg.testMode ? '  ·  test mode' : '');
+  say($('#bar-count'), short);
+  say($('#timeleft'), short + (cfg.testMode ? '  ·  test mode' : ''));
   $('#timeleft').style.opacity = f > 0 ? 0 : 1; // once the bar starts to grow it carries its own countdown
   if (!$('#menu').hidden) {
-    $('#menu-left').textContent = short;
-    $('#menu-used').textContent = `${Math.round(used / 60000)} min used of ${span(allowanceMin())}`;
+    const m = $('#menu');
+    put(m, '--p', (p * 100).toFixed(1) + '%'); put(m, '--bar-c', colour);
+    say($('#menu-left'), short);
+    say($('#menu-used'), `${Math.round(used / 60000)} min used of ${span(allowanceMin())}`);
   }
 }
 // ---------- Clips: a paperclip in a fedora who tells you how much of the day's time is gone ----------

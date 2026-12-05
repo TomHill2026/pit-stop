@@ -45,9 +45,10 @@ a { color: inherit; text-decoration: none; }
   height: calc(var(--bar-h) + env(safe-area-inset-top));
   background: rgba(255, 255, 255, 0.16); transition: height 1s linear;
 }
-#bar-fill { position: absolute; inset: 0; background: var(--bar-c); clip-path: inset(0 calc(100% - var(--p, 0%)) 0 0); transition: clip-path 1s linear; }
+/* the fill grows by a transform, which the phone animates without re-drawing or re-laying-out anything */
+#bar-fill { position: absolute; inset: 0; background: var(--bar-c); transform-origin: 0 50%; transform: scaleX(var(--s, 0)); transition: transform 1s linear; }
 #bar.final { background: none; }
-#bar.final #bar-fill { background: linear-gradient(180deg, #ff453a, #d70015); clip-path: none; animation: throb 1.1s ease-in-out infinite; }
+#bar.final #bar-fill { background: linear-gradient(180deg, #ff453a, #d70015); transform: none; animation: throb 1.1s ease-in-out infinite; }
 @keyframes throb { 50% { filter: brightness(1.18); } }
 #bar-msg { position: absolute; inset: 0; display: none; flex-direction: column; align-items: center; justify-content: center; gap: 14px; padding: 24px 28px; text-align: center; color: #fff; }
 #bar.talk #bar-msg { display: flex; }
@@ -91,7 +92,8 @@ a { color: inherit; text-decoration: none; }
 #feed { position: absolute; inset: 0; overflow-y: auto; scroll-snap-type: y mandatory; scrollbar-width: none; outline: none; }
 #feed::-webkit-scrollbar { display: none; }
 html, body, #feed { overscroll-behavior-y: contain; } /* our own pull-to-refresh, not the browser's page reload */
-.card { position: relative; height: 100%; overflow: hidden; scroll-snap-align: start; scroll-snap-stop: always; container-type: size; background: #000; }
+/* content-visibility: cards well away from the screen are not drawn at all until they come near it */
+.card { position: relative; height: 100%; overflow: hidden; scroll-snap-align: start; scroll-snap-stop: always; container-type: size; content-visibility: auto; background: #000; }
 
 /* Cards that are only words (do, your notes, the weekly review, the end): centred, on a faint lift of light from the top. */
 .card--do, .card--recall, .card--review, .card--end, .card--story {
@@ -104,7 +106,8 @@ html, body, #feed { overscroll-behavior-y: contain; } /* our own pull-to-refresh
    the picture or video on a stage, the words bottom left, the buttons in a rail down the right.
    Behind it sits a blurred, darkened copy of its own picture, so there is never an empty black band. */
 .item { display: grid; grid-template-rows: minmax(0, 1fr) auto; grid-template-columns: minmax(0, 1fr); --mh: 56.25cqw; }
-.bg { position: absolute; z-index: 0; inset: -48px; width: calc(100% + 96px); height: calc(100% + 96px); object-fit: cover; filter: blur(32px) brightness(0.4) saturate(1.3); opacity: 0; transition: opacity 0.5s ease; pointer-events: none; }
+/* .bg is a tiny canvas (36 x 64) painted once, already blurred and darkened, and stretched over the card: no live filter to pay for while swiping */
+.bg { position: absolute; z-index: 0; inset: 0; width: 100%; height: 100%; opacity: 0; transition: opacity 0.5s ease; pointer-events: none; }
 .bg.in { opacity: 1; }
 /* The stage centres its picture in the space between the menu button and the top of the button rail. */
 .stage { grid-row: 1; position: relative; z-index: 0; min-height: 0; overflow: hidden; display: flex; flex-direction: column; align-items: center;
@@ -139,13 +142,14 @@ html, body, #feed { overscroll-behavior-y: contain; } /* our own pull-to-refresh
 .card--bare h2 { font-size: var(--fs-5); line-height: 1.14; letter-spacing: -0.03em; -webkit-line-clamp: 7; }
 
 .tap { position: absolute; inset: 0; z-index: 2; width: 100%; height: 100%; background: transparent; touch-action: pan-y; -webkit-touch-callout: none; user-select: none; }
-.play { position: absolute; inset: 0; z-index: 2; margin: auto; width: 64px; height: 64px; border-radius: 50%; display: grid; place-items: center; background: rgba(0, 0, 0, 0.5); backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px); transition: transform 0.15s; }
+.play { position: absolute; inset: 0; z-index: 2; margin: auto; width: 64px; height: 64px; border-radius: 50%; display: grid; place-items: center; background: rgba(0, 0, 0, 0.58); transition: transform 0.15s; }
 .play:active { transform: scale(0.92); }
 .play svg { width: 24px; height: 24px; fill: #fff; margin-left: 3px; }
 .snd { position: absolute; top: 8px; right: 8px; z-index: 3; width: 34px; height: 34px; border-radius: 50%; display: grid; place-items: center; color: #fff; background: rgba(0, 0, 0, 0.5); pointer-events: none; }
 .snd svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; }
 .card--short .snd { top: calc(env(safe-area-inset-top) + 11px); right: 56px; background: none; }
-.card--short .snd svg { width: 22px; height: 22px; filter: drop-shadow(0 1px 3px rgba(0, 0, 0, 0.6)); }
+.card--short .snd { background: radial-gradient(closest-side, rgba(0, 0, 0, 0.3), rgba(0, 0, 0, 0)); }
+.card--short .snd svg { width: 22px; height: 22px; }
 @keyframes sndflash { 0% { transform: scale(1); } 30% { transform: scale(1.45); } 100% { transform: scale(1); } }
 .snd.flash { animation: sndflash 0.35s ease; }
 .media.held::after { content: "Paused"; position: absolute; z-index: 3; left: 50%; top: 50%; transform: translate(-50%, -50%); padding: 8px 16px; border-radius: 18px; background: rgba(0, 0, 0, 0.6); color: #fff; font-size: var(--fs-2); font-weight: 600; pointer-events: none; }
@@ -194,8 +198,9 @@ html, body, #feed { overscroll-behavior-y: contain; } /* our own pull-to-refresh
 .icon.on { color: var(--text); }
 .icon.up.on, .icon.note.on { color: var(--accent); }
 .icon.save.on svg { fill: currentColor; }
-.rail .icon { color: #fff; }
-.rail .icon svg { width: 26px; height: 26px; filter: drop-shadow(0 1px 3px rgba(0, 0, 0, 0.6)); }
+/* a soft dark halo behind each button keeps it readable over a bright picture (a drawn shadow per icon cost too much to scroll) */
+.rail .icon { color: #fff; background: radial-gradient(closest-side, rgba(0, 0, 0, 0.3), rgba(0, 0, 0, 0.14) 60%, rgba(0, 0, 0, 0)); }
+.rail .icon svg { width: 26px; height: 26px; }
 .rail .icon.on { color: var(--accent); }
 .ring { position: relative; width: 44px; height: 46px; display: grid; place-items: center; margin-bottom: 4px; color: #fff; transition: transform 0.15s; }
 .ring:active { transform: scale(0.9); }
