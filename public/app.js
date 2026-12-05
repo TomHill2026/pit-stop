@@ -1111,7 +1111,7 @@ function untilMidnight() {
 }
 function lock() {
   locked = true;
-  hideNag();
+  hideNag(); $('#sheet').hidden = true; $('#ask').classList.remove('show');
   playing.forEach((a) => a.pause());
   watcher?.disconnect();
   $('#feed').replaceChildren(); // removes every player
@@ -1360,8 +1360,9 @@ async function backup() {
   } catch (e) { syncErr = e.message; return false; }
   finally { syncBusy = false; paintBackup(); }
 }
-function syncSoon(ms = 30000) { if (!syncOn() || !state.sync?.linked) return; clearTimeout(syncTimer); syncTimer = setTimeout(backup, ms); }
-const syncDue = () => { if (syncOn() && state.sync?.linked && Date.now() - Date.parse(state.sync.at || 0) > 6 * 36e5) syncSoon(4000); }; // a few times a day while the app is in use
+function syncSoon(ms = 30000) { if (!syncOn() || !state.sync?.linked) return; state.sync.dirty = true; clearTimeout(syncTimer); syncTimer = setTimeout(backup, ms); }
+// a few times a day while the app is in use, and straight away when something worth keeping (a note, a goal) has not gone up yet
+const syncDue = () => { if (syncOn() && state.sync?.linked && (state.sync.dirty || Date.now() - Date.parse(state.sync.at || 0) > 6 * 36e5)) { const d = state.sync.dirty; syncSoon(4000); state.sync.dirty = d; } };
 async function restore() {
   const b = await readFileOf('state.json'); if (!b) throw new Error('there is no backup yet');
   const got = unpack(b.data), today = state.day;
@@ -1383,6 +1384,8 @@ async function linkBackup(token) { // a token has just been pasted: check it rea
 }
 function paintBackup() {
   const box = $('#backup-box'); if (!box) return;
+  const hint = box.closest('details')?.querySelector('summary small');
+  if (hint) hint.textContent = syncOn() ? `Backed up ${state.sync?.at ? ago(state.sync.at) : 'never'}` : 'Backup is off';
   const say = (t, accent) => h('p', { class: 'note', style: `margin-top:10px${accent ? ';color:var(--accent)' : ''}` }, t);
   if (!cfg.sync?.repo) return box.replaceChildren(say('Not set up.'));
   if (PREVIEW) return box.replaceChildren(say('Off in the preview copy, so trying things here can never write over your real backup.'));
@@ -1762,6 +1765,7 @@ async function boot() {
     last = Date.now();
     if (document.visibilityState !== 'visible' && state.visit) state.visit.left = new Date().toISOString();
     save();
+    if (document.visibilityState !== 'visible' && state.sync?.dirty) { clearTimeout(syncTimer); backup(); } // leaving with something not yet backed up: try now
     if (document.visibilityState === 'visible') {
       checkBuild(); ytKeep(); syncDue();
       if (!locked && newVisit()) reloadFeed().then(() => { if ($('#settings').hidden && $('#search').hidden) rebuildUnseen(); });
