@@ -35,6 +35,8 @@ jobs:
           fi
       - name: Fetch every source
         run: node scripts/fetch.mjs
+        env:
+          YOUTUBE_API_KEY: ${{ secrets.YOUTUBE_API_KEY }} # optional: lets topics pull in videos by search
       - name: Show failures
         run: tail -n 20 fetch.log || true
       - name: Never publish the personal Instagram summary

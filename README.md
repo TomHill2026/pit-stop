@@ -74,6 +74,15 @@ Any search has one button: **Add** (or **Remove**). Settings → Your topics lis
 {"id": "topic-functional-mobility", "name": "Functional mobility", "category": "topics", "type": "topic", "query": "functional mobility"}
 ```
 
+### Videos for your topics (optional)
+
+With a YouTube Data API key, every topic also brings in the most-watched recent videos on its phrase, from any channel, not only the ones in `sources.json`. A video has to be at least three minutes long, have 1,000 views or more and be under 45 days old; the six most-watched per topic are kept. Each topic is searched at most every 12 hours, which for 14 topics uses under a third of YouTube's free daily allowance.
+
+1. In the Google Cloud project: APIs & Services → Credentials → Create credentials → **API key**. Edit the key and under API restrictions choose **YouTube Data API v3** only.
+2. On GitHub: the repository → Settings → Secrets and variables → Actions → New repository secret. Name it `YOUTUBE_API_KEY` and paste the key as the value.
+
+The key is a secret: it goes only in that GitHub box, never in a file here. Without it this step is skipped. On the laptop, run the fetcher with `YOUTUBE_API_KEY=... node scripts/fetch.mjs`. The numbers (`YT_MIN_VIEWS`, `YT_MIN_SECONDS`, `YT_KEEP`, `YT_EVERY_HOURS`) are at the top of that section in `scripts/fetch.mjs`.
+
 ## New you: the profile
 
 Settings → New you has three steps:

@@ -181,6 +181,53 @@ async function fetchSource(src) {
   return { out, errors };
 }
 
+// ---------- YouTube search for topics (optional) ----------
+// With a YouTube Data API key in the YOUTUBE_API_KEY environment variable, every topic also brings in the most-watched recent
+// videos on its phrase, from any channel. Without the key this whole part is skipped. A search costs 100 of the 10,000 free
+// units a day, so each topic is searched at most every YT_EVERY_HOURS; in between, the videos already found stay in the feed.
+const YT_KEY = process.env.YOUTUBE_API_KEY || '';
+const YT_EVERY_HOURS = 12;
+const YT_MIN_VIEWS = 1000;    // the quality bar: enough people watched it
+const YT_MIN_SECONDS = 180;   // and it is a proper video, not a clip
+const YT_KEEP = 6;            // videos kept per topic per search
+let ytOff = '';               // set when YouTube refuses the key or the day's allowance is spent: stop asking for this run
+export const isoSeconds = (d = '') => {
+  const m = d.match(/^P(?:(\d+)D)?T?(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?$/) || [];
+  return (+m[1] || 0) * 86400 + (+m[2] || 0) * 3600 + (+m[3] || 0) * 60 + (+m[4] || 0);
+};
+async function ytApi(name, params, key) {
+  let res, body = {};
+  try {
+    res = await fetch(`https://www.googleapis.com/youtube/v3/${name}?${new URLSearchParams({ ...params, key })}`, { signal: AbortSignal.timeout(TIMEOUT_MS) });
+    body = await res.json().catch(() => ({}));
+  } catch (e) { throw new Error(`YouTube ${name} -> ${e.name === 'TimeoutError' ? 'timeout' : 'network error'}`); } // never echo the address: it holds the key
+  if (!res.ok) {
+    const reason = body.error?.errors?.[0]?.reason || '';
+    if (res.status === 403 || res.status === 400 || res.status === 401) ytOff = reason || `HTTP ${res.status}`;
+    throw new Error(`YouTube ${name} -> HTTP ${res.status} ${reason}`.trim());
+  }
+  return body;
+}
+export async function searchYouTube(src, key = YT_KEY) {
+  const found = await ytApi('search', {
+    part: 'id', type: 'video', q: src.query, order: 'relevance', maxResults: 25, relevanceLanguage: 'en', videoEmbeddable: 'true', safeSearch: 'moderate',
+    publishedAfter: new Date(Date.now() - MAX_AGE_DAYS * 864e5).toISOString(),
+  }, key);
+  const ids = (found.items || []).map((i) => i.id?.videoId).filter(Boolean);
+  if (!ids.length) return [];
+  const full = await ytApi('videos', { part: 'snippet,contentDetails,statistics', id: ids.join(',') }, key);
+  return (full.items || [])
+    .filter((v) => (v.snippet?.liveBroadcastContent || 'none') === 'none' && isoSeconds(v.contentDetails?.duration) >= YT_MIN_SECONDS && +(v.statistics?.viewCount || 0) >= YT_MIN_VIEWS)
+    .sort((a, b) => b.statistics.viewCount - a.statistics.viewCount)
+    .slice(0, YT_KEEP)
+    .map((v) => ({
+      id: idOf(src.id, v.id), sourceId: src.id, type: 'video',
+      title: text(v.snippet.title, 200), url: `https://www.youtube.com/watch?v=${v.id}`, excerpt: text(v.snippet.description),
+      image: v.snippet.thumbnails?.high?.url || `https://i.ytimg.com/vi/${v.id}/hqdefault.jpg`,
+      published: v.snippet.publishedAt, videoId: v.id, via: text(v.snippet.channelTitle, 60),
+    }));
+}
+
 // only: fetch just the source with this id and keep everything else as it was (used when a topic is pinned).
 export async function main(only) {
   const { sources, categories } = JSON.parse(await readFile(SOURCES, 'utf8'));
@@ -201,6 +248,19 @@ export async function main(only) {
     while (next < todo.length) { const i = next++; results[i] = await fetchSource(todo[i]); }
   }));
 
+  // topics: add videos from a YouTube search, when a key is set and the topic has not been searched lately
+  const ytSearched = Object.fromEntries(Object.entries(previous.ytSearched || {}).filter(([id]) => sources.some((s) => s.id === id)));
+  if (YT_KEY) {
+    let asked = 0, got = 0;
+    for (let i = 0; i < todo.length && !ytOff; i++) {
+      const src = todo[i];
+      if (src.type !== 'topic' || Date.now() - Date.parse(ytSearched[src.id] || 0) < YT_EVERY_HOURS * 36e5) continue;
+      try { const vids = await searchYouTube(src); results[i].out.push(...vids); ytSearched[src.id] = new Date().toISOString(); asked++; got += vids.length; }
+      catch (e) { results[i].errors.push(e.message); }
+    }
+    console.log(`YouTube search: ${asked} topics searched, ${got} videos kept${ytOff ? `, stopped (${ytOff})` : ''}`);
+  }
+
   const known = new Set(sources.map((s) => s.id));
   const byId = new Map();
   for (const it of previous.items || []) if (known.has(it.sourceId)) byId.set(it.id, it); // keep last good items
@@ -218,6 +278,14 @@ export async function main(only) {
     items.push(...mine.filter((it, i) => i < 5 || Date.parse(it.published) > cutoff).slice(0, KEEP_PER_SOURCE));
   }
   items.sort((a, b) => (b.published || '').localeCompare(a.published || ''));
+  // a video found by a topic search is dropped when a followed channel already has it, or another topic found it first
+  const typeOf = new Map(sources.map((s) => [s.id, s.type]));
+  const haveVideo = new Set(items.filter((it) => it.videoId && typeOf.get(it.sourceId) !== 'topic').map((it) => it.videoId));
+  for (let i = 0; i < items.length; i++) {
+    const it = items[i];
+    if (!it.videoId || typeOf.get(it.sourceId) !== 'topic') continue;
+    if (haveVideo.has(it.videoId)) items.splice(i--, 1); else haveVideo.add(it.videoId);
+  }
 
   const now = new Date().toISOString();
   await writeFile(OUT, JSON.stringify({
@@ -225,6 +293,7 @@ export async function main(only) {
     categories,
     sources: sources.map(({ id, name, category, type, query }) => ({ id, name, category, type, ...(query && { query }) })),
     items, failures,
+    ...(Object.keys(ytSearched).length && { ytSearched }),
   }));
 
   const line = `${now}  ${only ? `[only ${only}] ` : ''}${sources.length - new Set(failures.map((f) => f.source)).size}/${sources.length} sources ok, ${items.length} items`;
