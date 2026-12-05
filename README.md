@@ -25,6 +25,9 @@ Node lives at `~/.local/node/bin/node` on this laptop. Add it to your PATH or us
 
 - Article or podcast: `{"id": "...", "name": "...", "category": "...", "type": "article" | "podcast", "url": "<feed url>"}`
 - YouTube: `{"id": "...", "name": "...", "category": "...", "type": "youtube", "channelId": "UC...", "shorts": true}`
+- Vimeo: `{"id": "...", "name": "...", "category": "...", "type": "vimeo", "url": "https://vimeo.com/channels/staffpicks/videos/rss"}` (a channel's or a person's `/videos/rss` address; the videos play in the card like YouTube ones)
+- A Substack or other newsletter is an ordinary `article` source: its feed is the site address followed by `/feed`.
+- Reddit is not supported: it turns away automated feed readers. The only proper route is Reddit's own API with an app registered on your Reddit account.
   (`shorts` is optional and adds the channel's Shorts as vertical cards.)
 
 ## How the limits work

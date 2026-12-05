@@ -101,6 +101,8 @@ export function parseFeed(xml) {
       duration: seconds(tag(b, 'itunes:duration')),
       doc: docLink(decode(body + ' ' + tag(b, 'description')), url),
       publisher: text(tag(b, 'News:Source') || tag(b, 'source'), 60),
+      player: attr(b, 'media:player', 'url'),
+      author: text(tag(b, 'media:credit'), 60),
     };
   }).filter((i) => i.title && (i.url || i.audio || i.videoId));
   return { feedTitle, feedImage: /^https?:/.test(feedImage) ? feedImage : '', items };
@@ -130,6 +132,7 @@ export function feedsFor(src) {
     if (src.shorts) feeds.push({ url: yt(`playlist_id=UUSH${tail}`), media: 'short', optional: true });
     return feeds;
   }
+  if (src.type === 'vimeo') return [{ url: src.url, media: 'video', vimeo: true }]; // a Vimeo channel's or person's feed
   if (src.type === 'topic') { // a pinned search: news about one phrase, from across the web
     const q = encodeURIComponent(src.query);
     return [{ url: `https://www.bing.com/news/search?q=${q}&format=rss&mkt=en-GB&setlang=en-GB`, media: 'article', topic: true,
@@ -159,6 +162,8 @@ async function fetchSource(src) {
       if (f.topic) items.forEach(tidyTopic);
       for (const it of items.slice(0, PER_FETCH)) {
         if (f.media === 'podcast' && !it.audio) continue;
+        const vm = f.vimeo && ((it.player || '').match(/video\/(\d+)(?:\?h=([0-9a-f]+))?/) || it.url.match(/vimeo\.com\/(?:.*\/)?(\d+)/));
+        if (f.vimeo && !vm) continue;
         out.push({
           id: idOf(src.id, it.videoId || it.url || it.audio),
           sourceId: src.id,
@@ -169,6 +174,7 @@ async function fetchSource(src) {
           image: it.image || (f.media === 'podcast' ? feedImage : ''),
           published: it.published,
           ...(it.videoId && { videoId: it.videoId }),
+          ...(vm && { vimeoId: vm[1], ...(vm[2] && { vimeoH: vm[2] }), url: `https://vimeo.com/${vm[1]}${vm[2] ? '/' + vm[2] : ''}`, ...(it.author && { via: it.author }) }),
           ...(it.doc && f.media === 'article' && { doc: it.doc }),
           ...(f.topic && it.publisher && { via: it.publisher }),
           ...(f.media === 'podcast' && { audio: it.audio, duration: it.duration }),

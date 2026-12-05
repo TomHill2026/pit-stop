@@ -429,7 +429,7 @@ async function share(it) {
 }
 // Podcasts open a Spotify episode search for the title (the Spotify app takes these links over on a phone); YouTube links open the YouTube app the same way.
 const outHref = (it) => (it.type === 'podcast' ? `https://open.spotify.com/search/${encodeURIComponent(it.title.slice(0, 90))}/episodes` : it.url);
-const outLabel = (it) => (it.type === 'article' ? 'Read ↗' : it.type === 'podcast' ? 'Spotify ↗' : 'YouTube ↗');
+const outLabel = (it) => (it.type === 'article' ? 'Read ↗' : it.type === 'podcast' ? 'Spotify ↗' : it.vimeoId ? 'Vimeo ↗' : 'YouTube ↗');
 
 function stopMedia(card) {
   const m = card.querySelector('.media');
@@ -441,7 +441,7 @@ function videoMedia(it) {
   const short = it.type === 'short';
   const thumb = () => {
     m.replaceChildren(
-      img(short ? `https://i.ytimg.com/vi/${it.videoId}/oardefault.jpg` : (it.image || `https://i.ytimg.com/vi/${it.videoId}/hqdefault.jpg`), `https://i.ytimg.com/vi/${it.videoId}/hqdefault.jpg`),
+      it.vimeoId ? img(it.image, it.image) : img(short ? `https://i.ytimg.com/vi/${it.videoId}/oardefault.jpg` : (it.image || `https://i.ytimg.com/vi/${it.videoId}/hqdefault.jpg`), `https://i.ytimg.com/vi/${it.videoId}/hqdefault.jpg`),
       h('button', { class: 'play', 'aria-label': 'Play video', html: ICON.play, onclick: start }));
     m._restore = null;
   };
@@ -453,11 +453,14 @@ function videoMedia(it) {
     const frame = h('iframe', {
       // youtubeAccount in config.json: true plays through youtube.com, so a viewer signed in to YouTube in this browser gets their
       // Premium (no adverts) and the watch lands in their YouTube history; false uses the no-cookie player, which knows nobody.
-      src: `https://www.${cfg.youtubeAccount ? 'youtube' : 'youtube-nocookie'}.com/embed/${it.videoId}?autoplay=1&playsinline=1&rel=0&controls=0&enablejsapi=1&mute=${on ? 0 : 1}`,
+      src: it.vimeoId ? `https://player.vimeo.com/video/${it.vimeoId}?${it.vimeoH ? `h=${it.vimeoH}&` : ''}autoplay=1&muted=${on ? 0 : 1}&playsinline=1&controls=0&title=0&byline=0&portrait=0&dnt=1`
+        : `https://www.${cfg.youtubeAccount ? 'youtube' : 'youtube-nocookie'}.com/embed/${it.videoId}?autoplay=1&playsinline=1&rel=0&controls=0&enablejsapi=1&mute=${on ? 0 : 1}`,
       allow: 'autoplay; encrypted-media; picture-in-picture; fullscreen', allowfullscreen: true,
       referrerpolicy: 'strict-origin-when-cross-origin', title: it.title, tabindex: -1,
     });
-    const cmd = (func) => frame.contentWindow?.postMessage(JSON.stringify({ event: 'command', func, args: [] }), '*');
+    // the same four commands, in each player's own words
+    const VIMEO = { mute: { method: 'setMuted', value: true }, unMute: { method: 'setMuted', value: false }, pauseVideo: { method: 'pause' }, playVideo: { method: 'play' } };
+    const cmd = (func) => frame.contentWindow?.postMessage(JSON.stringify(it.vimeoId ? VIMEO[func] : { event: 'command', func, args: [] }), it.vimeoId ? 'https://player.vimeo.com' : '*');
     const badge = h('span', { class: 'snd', 'aria-hidden': 'true', html: on ? ICON.vol : ICON.mute });
     const setSound = (v) => {
       on = soundOn = v; cmd(on ? 'unMute' : 'mute');
