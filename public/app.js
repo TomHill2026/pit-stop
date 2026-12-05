@@ -891,10 +891,12 @@ function card(it, i, n) {
     cap, rail);
   return el;
 }
-// How well a card fits your goals, as a ring: the arc is the score out of ten. A tap opens the card's "why".
+// How well a card fits your goals, as a ring: the arc is the score out of ten, and its colour says the same thing at a glance
+// (red: not really, up to 3; yellow: middling, 4 to 6; green: a strong fit, 7 and over). A tap opens the card's "why".
 function fitRing(score, onclick) {
   const v = Math.max(0, Math.min(10, Number(score) || 0)), c = 2 * Math.PI * 15;
-  return h('button', { class: 'ring', 'aria-label': `Fit ${v} of 10. Show why`, onclick,
+  const band = v >= 7 ? ['hi', 'a strong fit'] : v >= 4 ? ['mid', 'a middling fit'] : ['lo', 'not much of a fit'];
+  return h('button', { class: 'ring ' + band[0], 'aria-label': `Fit ${v} of 10, ${band[1]}. Show why`, onclick,
     html: `<svg viewBox="0 0 36 36"><circle cx="18" cy="18" r="15"/><circle class="arc" cx="18" cy="18" r="15" stroke-dasharray="${(c * v / 10).toFixed(1)} ${c.toFixed(1)}" transform="rotate(-90 18 18)"/></svg><b>${v}</b>` });
 }
 function endCard(n) {

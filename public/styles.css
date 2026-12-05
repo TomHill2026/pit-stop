@@ -1,5 +1,5 @@
 /* Pit Stop. One font (Inter, shipped with the app), five text sizes and one for big numbers, one accent colour.
-   Red is kept for one thing only: time running out. */
+   Red is kept for time running out. The fit ring alone uses traffic-light colours: red, yellow, green. */
 @font-face { font-family: "Inter"; src: url("inter-latin.woff2") format("woff2"); font-weight: 400 800; font-style: normal; font-display: swap; }
 
 :root {
@@ -198,10 +198,14 @@ html, body, #feed { overscroll-behavior-y: contain; } /* our own pull-to-refresh
 .rail .icon.on { color: var(--accent); }
 .ring { position: relative; width: 44px; height: 46px; display: grid; place-items: center; margin-bottom: 4px; color: #fff; transition: transform 0.15s; }
 .ring:active { transform: scale(0.9); }
-.ring svg { width: 38px; height: 38px; }
+.ring svg { width: 38px; height: 38px; display: block; }
 .ring circle { fill: rgba(0, 0, 0, 0.34); stroke: rgba(255, 255, 255, 0.26); stroke-width: 2.5; }
-.ring .arc { fill: none; stroke: var(--accent); stroke-linecap: round; }
-.ring b { position: absolute; font-size: var(--fs-2); font-weight: 700; line-height: 1; font-variant-numeric: tabular-nums; text-shadow: none; }
+.ring .arc { fill: none; stroke: var(--fit, var(--accent)); stroke-linecap: round; }
+.ring.lo { --fit: #ff453a; }
+.ring.mid { --fit: #ffd60a; }
+.ring.hi { --fit: #30d158; }
+.ring svg, .ring b { grid-area: 1 / 1; } /* the number sits in the same cell as the circle, so the two share a centre */
+.ring b { font-size: var(--fs-2); font-weight: 700; line-height: 1; font-variant-numeric: tabular-nums; text-shadow: none; }
 
 /* buttons with words */
 .pill { height: 36px; padding: 0 16px; border-radius: 18px; font-size: var(--fs-2); font-weight: 600; border: 1px solid var(--line); color: var(--soft); display: inline-flex; align-items: center; gap: 4px; flex: none; text-shadow: none; transition: transform 0.12s, background-color 0.12s; }
