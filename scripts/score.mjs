@@ -41,6 +41,11 @@ const POINTS_MIN_TEXT = 400;
 const RERATE_PER_RUN = 400; // when your rules or the learned profile change, older ratings are redone this many at a time
 // The kind of piece: the first tag on every item. The rest of an item's tags are its subjects.
 export const FORMATS = ['how-to', 'case study', 'interview', 'explainer', 'analysis', 'news', 'opinion', 'review', 'story', 'talk'];
+// Broad subjects always offered to the model, so that the same thing gets the same tag from the first run. The ones used
+// most so far are added to these. A subject that only ever appears once teaches the phone nothing.
+const SUBJECTS = ['pricing', 'sales', 'marketing', 'negotiation', 'client work', 'consulting', 'hiring', 'leadership', 'cash flow', 'tax', 'investing', 'property', 'ai', 'software',
+  'productivity', 'focus', 'sleep', 'fitness', 'mobility', 'nutrition', 'cooking', 'mental health', 'woodworking', 'metalwork', 'ceramics', 'repair', 'building', 'gardening',
+  'energy', 'politics', 'diplomacy', 'military', 'economy', 'trade', 'law', 'climate', 'science', 'history', 'media', 'sport'];
 const TIMEOUT_MS = 180000;
 // Only the "New you" side is scored. Comedy, sport and the rest are yours to enjoy unjudged.
 const GOAL_CATS = new Set(['clients', 'owner', 'bodymind', 'hands', 'fuel', 'world', 'worldmore', 'selfreliance', 'topics']);
@@ -113,7 +118,9 @@ ${batch.map((it, i) => `${i + 1}. [${catName(it)}] ${clean(it.title, 140)}${it.l
 
 Tags, for every item, two to four of them, lower case, separated by commas:
 - first the kind of piece, exactly one of: ${FORMATS.join(', ')}
-- then one to three subjects, each one or two plain words (for example: pricing, client work, sleep, joinery). Say what the item is about, never anything about the person.${known.length ? `\n  Use a subject from this list when one fits, and only make a new one when none does: ${known.join(', ')}` : ''}
+- then one to three subjects, each one or two plain words. Say what the item is about, never anything about the person.
+  Start with the broad subject, taken from this list whenever one fits: ${[...new Set([...SUBJECTS, ...known])].join(', ')}
+  Add a narrower subject only when it says something the broad one does not (a country, a craft, a technique), and make a new one only when nothing on the list fits.
 
 Answer with exactly ${batch.length} lines and nothing else, one per item.
 For a rating under ${WHY_AT}:   number: rating | tags
@@ -148,7 +155,10 @@ export function tagsOf(text) {
   const parts = String(text ?? '').split(',').map((p) => p.trim()).filter(Boolean);
   if (!parts.length || parts.length > 6) return null;
   const tags = parts.map(tagOf);
-  return tags.every(Boolean) ? [...new Set(tags)].slice(0, 4) : null;
+  if (!tags.every(Boolean)) return null;
+  // the kind of piece always comes first; "other" stands in when the model gave only subjects
+  const kind = tags.find((t) => FORMATS.includes(t)) || 'other';
+  return [kind, ...new Set(tags.filter((t) => !FORMATS.includes(t) && t !== 'other'))].slice(0, 4);
 }
 // Strict reading of the answer: only "n: r", "n: r | tags", "n: r | reason" or "n: r | tags | reason" lines with n in range and r from 0 to 10 count.
 export function parse(answer, size) {
@@ -242,8 +252,8 @@ export function personalOf(phone, profile) {
 // The subjects used most so far, offered back to the model so the same thing gets the same tag.
 export function knownTags(items, n = 70) {
   const count = new Map();
-  for (const it of Object.values(items)) for (const t of (it.t || []).slice(1)) if (!FORMATS.includes(t)) count.set(t, (count.get(t) || 0) + 1);
-  return [...count].filter(([, c]) => c >= 2).sort((a, b) => b[1] - a[1]).slice(0, n).map(([t]) => t);
+  for (const it of Object.values(items)) for (const t of (it.t || []).slice(1)) if (!FORMATS.includes(t) && t !== 'other') count.set(t, (count.get(t) || 0) + 1);
+  return [...count].filter(([, c]) => c >= 3).sort((a, b) => b[1] - a[1]).slice(0, n).map(([t]) => t);
 }
 // The private ratings by item id, for the weekly review and the learner: { id: rating }.
 export async function privateScores() {

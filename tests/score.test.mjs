@@ -23,6 +23,8 @@ test('parse reads tags, with or without a reason after them', () => {
   assert.equal(tagsOf('a sentence that is clearly not a list of tags'), null);
   assert.equal(tagsOf('one, two, three, four, five, six, seven'), null);
   assert.deepEqual(tagsOf('news, news, tax, vat, hmrc, filing'), ['news', 'tax', 'vat', 'hmrc']);
+  assert.deepEqual(tagsOf('pricing, how-to, sales'), ['how-to', 'pricing', 'sales']); // the kind of piece always comes first
+  assert.deepEqual(tagsOf('bitcoin, investing'), ['other', 'bitcoin', 'investing']); // and "other" stands in when there is none
 });
 test('line strips links and markup from anything a model wrote', () => {
   assert.equal(line('  - **Read** this <script> at https://x.example/y now  ', 100), 'Read this script at now');
@@ -41,7 +43,7 @@ test('the prompts carry the goals and mark feed text as untrusted', () => {
   assert.match(pointsPrompt([{ title: 'T', long: 'body' }]), /untrusted/);
   assert.doesNotMatch(p, /told the app/);
   const mine = prompt([{ title: 'A title' }], { focus: ['Win clients'], topics: [] }, () => 'x', { rules: ['Less crypto'], likes: ['pricing services'], avoids: [], formats: [] }, ['pricing', 'sleep']);
-  assert.match(mine, /Less crypto/); assert.match(mine, /Leans toward: pricing services/); assert.match(mine, /pricing, sleep/);
+  assert.match(mine, /Less crypto/); assert.match(mine, /Leans toward: pricing services/); assert.match(mine, /whenever one fits: pricing, sales/);
 });
 test('ratings are public only until the phone reads the private copy, and never come back', () => {
   const items = { a: { s: 8, t: ['how-to', 'pricing'], w: 'Shows how to price work', p: ['one', 'two'] }, b: { s: 2, t: [] } };
@@ -62,7 +64,7 @@ test('your rules and the learned profile are cleaned, and a change in either is 
   assert.deepEqual(a.rules, ['Less crypto b']); assert.deepEqual(a.likes, ['pricing services']); assert.match(a.basis, /^[0-9a-f]{8}$/);
   assert.notEqual(personalOf({ rules: ['More joinery'] }, null).basis, a.basis);
   assert.equal(personalOf(null, null).basis, '');
-  assert.deepEqual(knownTags({ a: { t: ['how-to', 'pricing'] }, b: { t: ['news', 'pricing', 'tax'] }, c: { t: ['how-to', 'news'] } }), ['pricing']);
+  assert.deepEqual(knownTags({ a: { t: ['how-to', 'pricing'] }, b: { t: ['news', 'pricing', 'tax'] }, c: { t: ['other', 'pricing', 'tax'] } }), ['pricing']);
 });
 
 const phone = {
