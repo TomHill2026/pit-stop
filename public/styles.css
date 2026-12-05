@@ -268,8 +268,20 @@ html, body, #feed { overscroll-behavior-y: contain; } /* our own pull-to-refresh
 @keyframes spin { to { transform: rotate(360deg); } }
 #refresh-btn.spin svg { animation: spin 0.7s linear infinite; }
 /* Push YouTube's own title strip and logo off the top and bottom of the card; the video itself stays centred. */
-#feed .card--short .media iframe { top: -64px; height: calc(100% + 128px); }
+/* Clean video: the player is taller than its frame and centred, so YouTube's title strip (top) and its logo and buttons (bottom)
+   fall outside the visible area. The picture itself stays exactly where it was. */
+.media iframe { top: -64px; height: calc(100% + 128px); }
 /* A Short is 9:16 and most phones are taller than that, so YouTube would leave black bands above and below it. Widen the player
    until the video is as tall as the card (trimming a little off each side, as Instagram does) so it runs to the top and fades. */
 #feed .card--short .media { container-type: size; }
 #feed .card--short .media iframe { left: 50%; right: auto; width: max(100%, calc(100cqh * 9 / 16)); transform: translateX(-50%); }
+
+/* ---------- additions: hidden channels, duplicates, do cards, weekly review ---------- */
+.lessbtn { display: block; margin-top: 10px; padding: 4px 0; font-size: 13px; color: var(--dim); text-decoration: underline; text-underline-offset: 3px; text-align: left; }
+.also { margin-top: 8px; font-size: 13px; color: var(--dim); }
+.card--do { text-align: center; align-items: center; }
+.card--do .big { margin-top: 14px; }
+.do-clock { margin: 26px 0 18px; font-size: 56px; font-weight: 700; letter-spacing: -0.03em; font-variant-numeric: tabular-nums; }
+.bars.week .track { position: relative; overflow: visible; }
+.bars.week .track b { position: absolute; top: -4px; bottom: -4px; width: 2px; margin-left: -1px; background: var(--text); border-radius: 1px; }
+.bars.week .bar-row.over .track i { background: var(--accent); }

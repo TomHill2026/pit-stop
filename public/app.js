@@ -88,11 +88,34 @@ function interestMatcher() {
   return (it) => { const hay = `${it.title} ${it.excerpt || ''}`.toLowerCase(); return sets.some((w) => w.every((x) => hay.includes(x))); };
 }
 // Your algorithm: each source's score is its upvotes minus its downvotes.
-function sourceScores() {
+function sourceScores(withLean = false) {
   const out = {};
   for (const v of Object.values(state.votes)) out[v.s] = (out[v.s] || 0) + v.v;
+  if (withLean) for (const [s, n] of Object.entries(state.lean || {})) out[s] = (out[s] || 0) + n;
   return out;
 }
+// What you do counts as well as how you vote: watching a card through, saving it or opening it leans toward its source,
+// flicking past it within a couple of seconds leans away. Small steps, capped at +/-3, fading a little every day.
+function nudge(sourceId, by) {
+  if (!sourceId || sourceId[0] === '_' || sourceId.startsWith('course:')) return;
+  const l = state.lean || (state.lean = {});
+  l[sourceId] = Math.max(-3, Math.min(3, (l[sourceId] || 0) + by));
+  if (Math.abs(l[sourceId]) < 0.05) delete l[sourceId];
+}
+let cur = null; // the feed card on screen now: { it, ms on screen }
+const judged = new Set();
+function settle(it) {
+  if (cur && cur.it.id === it?.id) return;
+  if (cur && !judged.has(cur.it.id) && cur.it.type !== 'do') {
+    if (cur.ms < 2500) { nudge(cur.it.sourceId, -0.15); judged.add(cur.it.id); }
+    else if (cur.ms > 20000) { nudge(cur.it.sourceId, 0.25); judged.add(cur.it.id); }
+  }
+  cur = it ? { it, ms: 0 } : null;
+}
+// Channels hidden from topic cards, and "new since you were last here".
+const blocked = () => state.blocked || (state.blocked = []);
+const isBlocked = (it) => !!it.via && blocked().some((b) => b.toLowerCase() === it.via.toLowerCase());
+const newSince = (it) => !!state.visit?.prev && (it.published || '') > state.visit.prev;
 // Score -> how often a source is picked within its category. +2 doubles it, -2 halves it, capped at 4x either way.
 const weightOf = (score = 0) => 2 ** (Math.max(-4, Math.min(4, score)) / 2);
 
@@ -134,7 +157,10 @@ function buildDeck(seed, size = cfg.deckSize, reuse = false) {
   const mix = blendedMix();
   const share = Object.fromEntries(cats.map((c) => [c.id, (mix[c.id] || 0) * moodFactor(c.id)]));
   const catOf = Object.fromEntries(sources.map((s) => [s.id, s.category]));
-  const pool = feed.items.filter((i) => catOf[i.sourceId] && follows(i.sourceId) && !state.seen[i.id]);
+  const usable = (i) => catOf[i.sourceId] && follows(i.sourceId) && !isBlocked(i) && !(i.score != null && i.score <= 1); // 0-1: clickbait or nothing to do with your goals
+  const shown = new Set(feed.items.filter(usable).map((i) => i.id));
+  // one story, one card: a copy of a story is left out while the card that stands for it can be shown
+  const pool = feed.items.filter((i) => usable(i) && !state.seen[i.id] && !(i.dup && shown.has(i.dup)));
 
   // Quotas by largest remainder, from the mix (scaled to 100).
   const active = cats.filter((c) => share[c.id] > 0);
@@ -145,7 +171,8 @@ function buildDeck(seed, size = cfg.deckSize, reuse = false) {
 
   // Within a category: newest first from each source. Which source goes next is a weighted draw:
   // upvoted sources come up more, downvoted ones less, and every pick makes a repeat less likely.
-  const scores = sourceScores(), hit = interestMatcher();
+  const scores = sourceScores(true), hit = interestMatcher();
+  const fit = (it) => (it.score == null ? 1 : 0.4 + it.score / 5); // scored against your goals: 3 is neutral, 10 is 2.4x
   // Feed order setting: 0 = most relevant (your topics and votes decide, age ignored), 1 = most recent (new cards first, topics barely matter).
   const fresh = state.fresh ?? 0.5, now = Date.now();
   const hitBoost = 1 + 6 * (1 - fresh); // 7x at relevant, 4x in the middle, 1x at recent
@@ -155,19 +182,20 @@ function buildDeck(seed, size = cfg.deckSize, reuse = false) {
     const bySource = new Map();
     for (const it of pool) if (catOf[it.sourceId] === q.id) (bySource.get(it.sourceId) || bySource.set(it.sourceId, []).get(it.sourceId)).push(it);
     // Cards matching one of your interests move to the front of their source, and that source is 4x as likely to be drawn next.
-    const queues = [...bySource.entries()].map(([id, items]) => ({ items: fresh < 0.75 ? [...items.filter(hit), ...items.filter((x) => !hit(x))] : items, w: weightOf(scores[id]), taken: 0 }));
+    const byFit = (list) => list.map((x, k) => [x, k]).sort((a, b) => (b[0].score ?? 5) - (a[0].score ?? 5) || a[1] - b[1]).map((x) => x[0]); // best fit first, then newest
+    const queues = [...bySource.entries()].map(([id, items]) => ({ items: fresh < 0.75 ? [...byFit(items.filter(hit)), ...byFit(items.filter((x) => !hit(x)))] : items, w: weightOf(scores[id]), taken: 0 }));
     const out = [];
     while (out.length < size) {
       const live = queues.filter((x) => x.items.length);
       if (!live.length) break;
-      const share = live.map((x) => x.w * (hit(x.items[0]) ? hitBoost : 1) * recency(x.items[0]) / (1 + x.taken));
+      const share = live.map((x) => x.w * (hit(x.items[0]) ? hitBoost : 1) * recency(x.items[0]) * fit(x.items[0]) * (newSince(x.items[0]) ? 2.5 : 1) / (1 + x.taken));
       let r = rand() * share.reduce((a, b) => a + b, 0), k = 0;
       while (k < live.length - 1 && (r -= share[k]) > 0) k++;
       out.push(live[k].items.shift()); live[k].taken++;
     }
     if (reuse && out.length < q.n) { // a category has run out of new cards: top it up with the ones seen longest ago
       const have = new Set(out.map((it) => it.id));
-      out.push(...shuffle(feed.items.filter((i) => catOf[i.sourceId] === q.id && follows(i.sourceId) && state.seen[i.id] && !have.has(i.id)), rand).sort((x, y) => String(state.seen[x.id]).localeCompare(String(state.seen[y.id]))));
+      out.push(...shuffle(feed.items.filter((i) => catOf[i.sourceId] === q.id && usable(i) && state.seen[i.id] && !have.has(i.id)), rand).sort((x, y) => String(state.seen[x.id]).localeCompare(String(state.seen[y.id]))));
     }
     lists[q.id] = out;
   }
@@ -184,14 +212,46 @@ function buildDeck(seed, size = cfg.deckSize, reuse = false) {
     const j = deck.findIndex((d, k) => k > i && d.sourceId !== deck[i - 1].sourceId && (k + 1 >= deck.length || deck[k + 1].sourceId !== deck[i].sourceId));
     if (j > 0) [deck[i], deck[j]] = [deck[j], deck[i]];
   }
+  // what was published since you were last here leads, unless the order is set to Most relevant
+  if (state.visit?.prev && fresh > 0) return [...deck.filter(newSince), ...deck.filter((x) => !newSince(x))];
   return deck;
+}
+
+// ---------- extras dealt into the deck: today's lesson from each course, and a "do" card every so often ----------
+const DO = [
+  { t: 'Move', x: 'Stand up. Ten slow minutes for hips, spine and shoulders.', m: 10 },
+  { t: 'Sit still', x: 'Five minutes, eyes closed. Count your breaths to ten, then start again.', m: 5 },
+  { t: 'Make something', x: 'Phone face down. Twenty minutes at the bench, the desk or the instrument.', m: 20 },
+  { t: 'One message', x: 'Send the one message you have been putting off.', m: 2 },
+  { t: 'Go outside', x: 'Ten minutes of daylight and a walk round the block. No headphones.', m: 10 },
+];
+function doItem(rand, key) {
+  const focus = (state.profile?.focus || []).map((f) => ({ t: f, x: 'What is the next small step on this? Put ten minutes into it now.', m: 10 }));
+  const list = [...DO, ...focus], d = list[Math.floor(rand() * list.length)];
+  return { id: 'do:' + key, sourceId: '_do', type: 'do', title: d.t, excerpt: d.x, minutes: d.m, published: '' };
+}
+function lessonItem(c) {
+  if (c.doneDay === dayOf() || c.pos >= c.items.length) return null; // one lesson a day; finished courses stop
+  const l = c.items[c.pos];
+  return { id: `course:${c.id}:${c.pos}`, sourceId: 'course:' + c.id, type: 'video', videoId: l.v, title: l.t, course: c.id, published: '',
+    excerpt: `Lesson ${c.pos + 1} of ${c.items.length}  ·  ${c.title}`, url: `https://www.youtube.com/watch?v=${l.v}&list=${c.id}` };
+}
+function extras(deck, seed, first) {
+  const out = [...deck], rand = rng(seed + ':extras'), every = cfg.doEvery ?? 15;
+  if (every > 0 && out.length >= 4) {
+    for (let at = first ? 6 + Math.floor(rand() * 4) : Math.floor(rand() * every); at <= out.length; at += every + 1) out.splice(at, 0, doItem(rand, `${seed}:${at}`));
+  }
+  if (first) { let at = 1; for (const c of state.courses || []) { const l = lessonItem(c); if (l) out.splice(Math.min(at++, out.length), 0, l); } }
+  return out;
 }
 function ensureDay() {
   const date = dayOf();
   if (state.day?.date === date) return;
   const limit = Date.now() - 60 * 864e5; // forget what was shown more than 60 days ago
   for (const [id, d] of Object.entries(state.seen)) if (Date.parse(d) < limit) delete state.seen[id];
-  const deck = buildDeck(date);
+  for (const k of Object.keys(state.lean || {})) { state.lean[k] *= 0.97; if (Math.abs(state.lean[k]) < 0.05) delete state.lean[k]; }
+  for (const key of ['log', 'did']) for (const d of Object.keys(state[key] || {})) if (Date.parse(d) < Date.now() - 28 * 864e5) delete state[key][d];
+  const deck = extras(buildDeck(date), date, true);
   for (const it of deck) state.seen[it.id] = date;
   state.day = { date, deck, pos: 0, max: 0, size: deck.length, usedMs: 0 };
   save();
@@ -208,7 +268,8 @@ function rebuildUnseen() {
   const total = cfg.endless ? kept.length + cfg.deckSize : (d.size ?? d.deck.length); // endless: just the next batch
   if (kept.length >= total) return;
   for (const it of d.deck.slice(kept.length)) delete state.seen[it.id];
-  const rest = buildDeck(`${d.date}:${kept.length}:${Math.round((state.mood ?? 0.5) * 20)}:${Math.round((state.blend ?? 1) * 20)}:${Math.round((state.fresh ?? 0.5) * 20)}`, total - kept.length, !!(cfg.endless || cfg.testMode));
+  const seed = `${d.date}:${kept.length}:${Math.round((state.mood ?? 0.5) * 20)}:${Math.round((state.blend ?? 1) * 20)}:${Math.round((state.fresh ?? 0.5) * 20)}`;
+  const rest = extras(buildDeck(seed, total - kept.length, !!(cfg.endless || cfg.testMode)), seed, !kept.some((x) => x.course));
   for (const it of rest) state.seen[it.id] = d.date;
   d.deck = [...kept, ...rest]; d.size = d.deck.length; d.exhausted = false;
   save(); renderFeed();
@@ -225,8 +286,9 @@ const ago = (iso) => {
 };
 const clock = (s) => { s = Math.max(0, Math.floor(s || 0)); const hh = Math.floor(s / 3600); return (hh ? hh + ':' + pad(Math.floor(s / 60) % 60) : Math.floor(s / 60)) + ':' + pad(s % 60); };
 const hostOf = (u) => { try { return new URL(u).hostname.replace(/^www\./, ''); } catch { return ''; } };
-const srcOf = (id) => sources.find((s) => s.id === id) || { id, name: id, category: '' };
-const catName = (id) => cats.find((c) => c.id === id)?.name || id;
+const srcOf = (id) => sources.find((s) => s.id === id)
+  || (String(id).startsWith('course:') ? { id, name: (state.courses || []).find((c) => 'course:' + c.id === id)?.title || 'Course', category: '_course' } : { id, name: id, category: '' });
+const catName = (id) => cats.find((c) => c.id === id)?.name || { _course: 'Course', _do: 'Do', _search: 'Search' }[id] || id;
 const img = (src, fallback) => h('img', { src, alt: '', loading: 'lazy', referrerpolicy: 'no-referrer',
   onerror: (e) => { if (fallback && e.target.src !== fallback) e.target.src = fallback; else e.target.closest('.media')?.classList.add('noimg'); } });
 
@@ -360,6 +422,92 @@ function ytDisconnect() {
   yt.token = null; state.ytLinked = false; state.ytQueue = {};
   save(); paintYtBox(); toast('YouTube disconnected');
 }
+// ---------- courses: a YouTube playlist taken one lesson a day, in order ----------
+async function ytToken() { // from a tap: quiet renewal first, then the Google window
+  if (!ytLive() && !yt.why) { try { await ytSilent(); } catch {} }
+  if (!ytLive()) { try { await ytAuth(); } catch {} }
+  return ytLive();
+}
+async function ytGet(name, params) {
+  const r = await fetch(`https://www.googleapis.com/youtube/v3/${name}?${new URLSearchParams(params)}`, { headers: { Authorization: `Bearer ${yt.token}` } });
+  if (!r.ok) throw new Error(`YouTube would not answer (${r.status}).`);
+  return r.json();
+}
+async function addCourse(link) {
+  const id = (link.match(/[?&]list=([\w-]+)/) || link.trim().match(/^((?:PL|UU|OL|FL)[\w-]{10,})$/) || [])[1];
+  if (!id) throw new Error('That is not a playlist link. Open the playlist on YouTube and copy its link: it contains "list=".');
+  if ((state.courses || []).some((c) => c.id === id)) throw new Error('That course is already here.');
+  if (!(await ytToken())) throw new Error('Could not sign in to YouTube.');
+  const pl = (await ytGet('playlists', { part: 'snippet', id })).items?.[0];
+  if (!pl) throw new Error('YouTube could not find that playlist. It may be private.');
+  const items = []; let pageToken = '';
+  do {
+    const page = await ytGet('playlistItems', { part: 'snippet', playlistId: id, maxResults: 50, ...(pageToken && { pageToken }) });
+    for (const x of page.items || []) { const v = x.snippet?.resourceId?.videoId, t = x.snippet?.title; if (v && t && t !== 'Private video' && t !== 'Deleted video') items.push({ v, t }); }
+    pageToken = page.nextPageToken || '';
+  } while (pageToken && items.length < 300);
+  if (!items.length) throw new Error('That playlist has no videos that can be played.');
+  (state.courses || (state.courses = [])).push({ id, title: pl.snippet.title, by: pl.snippet.channelTitle, items, pos: 0 });
+  save();
+}
+function courseBox() {
+  const box = h('div', { class: 'topic-box' });
+  const input = h('input', { type: 'url', placeholder: 'Paste a YouTube playlist link', 'aria-label': 'Playlist link', autocapitalize: 'off', autocomplete: 'off' });
+  const err = h('p', { class: 'note', style: 'color:var(--accent);margin-top:8px', hidden: true });
+  const add = async (e) => {
+    const b = e.currentTarget; b.disabled = true; err.hidden = true;
+    try { await addCourse(input.value); input.value = ''; toast('Course added. The first lesson is in your next cards.'); rebuildUnseen(); }
+    catch (x) { err.textContent = x.message; err.hidden = false; }
+    b.disabled = false; paint();
+  };
+  const paint = () => {
+    const list = state.courses || [];
+    box.replaceChildren(...[
+      !cfg.googleClientId ? h('p', { class: 'note' }, 'Courses read the playlist through your YouTube connection, which is not set up on this copy of the app.')
+        : !state.ytLinked ? h('p', { class: 'note' }, 'Connect YouTube first (further down this page). Courses read the playlist through that connection.')
+        : h('div', { class: 'topic-add' }, input, h('button', { class: 'pill', onclick: add }, 'Add')),
+      err,
+      ...list.map((c) => h('div', { class: 'source-row' }, h('span', { class: 'name' }, c.title),
+        h('span', { class: 'kind' }, c.pos >= c.items.length ? 'finished' : `lesson ${c.pos + 1} of ${c.items.length}`),
+        h('button', { class: 'pill', 'aria-label': `Remove ${c.title}`, onclick: () => { state.courses = state.courses.filter((x) => x !== c); save(); paint(); } }, 'Remove'))),
+    ].filter(Boolean));
+  };
+  paint();
+  return box;
+}
+// ---------- your week: where the time went against the mix you set ----------
+function weekBox() {
+  const days = Array.from({ length: 7 }, (_, k) => dayOf(new Date(Date.now() - k * 864e5)));
+  const by = {}; let total = 0, active = 0;
+  for (const d of days) { const L = state.log?.[d]; if (!L) continue; active++; for (const [c, ms] of Object.entries(L)) { by[c] = (by[c] || 0) + ms; total += ms; } }
+  if (total < 5 * 60000) return h('p', { class: 'note' }, 'Nothing to show yet. Once you have used the app for a few days, this compares where your time went with the mix you set.');
+  const feedMs = Object.entries(by).filter(([c]) => c[0] !== '_').reduce((a, [, ms]) => a + ms, 0) || 1;
+  const mixTotal = cats.reduce((a, c) => a + (state.mix[c.id] || 0), 0) || 1;
+  const rows = cats.map((c) => ({ name: c.name, got: Math.round((by[c.id] || 0) / feedMs * 100), aim: Math.round((state.mix[c.id] || 0) / mixTotal * 100) }))
+    .filter((r) => r.got || r.aim).sort((a, b) => b.got - a.got);
+  const since = days[6];
+  const ups = {}; for (const v of Object.values(state.votes)) if (v.v === 1 && v.t >= since) ups[v.s] = (ups[v.s] || 0) + 1;
+  const top = Object.entries(ups).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([id]) => srcOf(id).name);
+  const did = days.reduce((a, d) => a + (state.did?.[d] || 0), 0);
+  const mins = Math.round(total / 60000);
+  return h('div', {},
+    h('p', { class: 'limits' }, `${span(mins)} over ${active} ${active === 1 ? 'day' : 'days'}`, h('br'), h('span', {}, `about ${span(Math.max(1, Math.round(mins / active)))} a day, against a limit of ${span(allowanceMin())}`)),
+    h('div', { class: 'bars week' }, rows.map((r) => h('div', { class: 'bar-row' + (r.got > r.aim + 10 ? ' over' : '') },
+      h('div', { class: 'top' }, h('span', {}, r.name), h('span', {}, `${r.got}%  ·  aim ${r.aim}%`)),
+      h('div', { class: 'track' }, h('i', { style: `width:${Math.min(100, r.got)}%` }), h('b', { style: `left:${Math.min(100, r.aim)}%` }))))),
+    h('p', { class: 'note', style: 'margin-top:14px' }, [
+      by._course && `Courses: ${span(Math.round(by._course / 60000))}.`,
+      did && `"Do" cards finished: ${did}.`,
+      top.length && `Most upvoted: ${top.join(', ')}.`,
+      'The bar is where your time went; the mark is the share you set in Daily mix.'].filter(Boolean).join(' ')));
+}
+function hiddenBox() {
+  const box = h('div', {});
+  const paint = () => box.replaceChildren(...blocked().map((name) => h('div', { class: 'source-row' }, h('span', { class: 'name' }, name), h('span', { class: 'kind' }, 'hidden'),
+    h('button', { class: 'pill', 'aria-label': `Show ${name} again`, onclick: () => { state.blocked = blocked().filter((b) => b !== name); save(); paint(); } }, 'Show again'))));
+  paint();
+  return box;
+}
 function paintYtBox() {
   const box = $('#yt-box'); if (!box) return;
   const liked = Object.keys(state.ytLiked || {}).length, waiting = ytWaiting();
@@ -405,6 +553,7 @@ function voteButtons(it) {
 const isSaved = (id) => state.saved.some((x) => x.id === id);
 function saveButton(it) {
   const b = iconBtn('save', 'Save for later', ICON.save, () => {
+    if (!isSaved(it.id)) nudge(it.sourceId, 0.5);
     state.saved = isSaved(it.id) ? state.saved.filter((x) => x.id !== it.id) : [{ ...it, savedAt: new Date().toISOString() }, ...state.saved];
     save(); paint(); paintSavedBtn();
   });
@@ -510,14 +659,51 @@ function podcastPlayer(it) {
   range.oninput = () => { const d = length(); range.style.setProperty('--v', range.value / 10 + '%'); if (d) audio.currentTime = (range.value / 1000) * d; };
   return h('div', { class: 'player' }, audio, btn, h('div', { class: 'track' }, range, h('div', { class: 'time' }, cur, dur)));
 }
+// A "do" card: something to do instead of watch, with a timer. While it runs, the clock on the daily limit stands still.
+let doUntil = 0;
+function doCard(it, i, n) {
+  const fmt = (ms) => { const t = Math.max(0, Math.ceil(ms / 1000)); return `${Math.floor(t / 60)}:${pad(t % 60)}`; };
+  const face = h('div', { class: 'do-clock' }, fmt(it.minutes * 60000));
+  const btn = h('button', { class: 'pill on' }, `Start ${it.minutes} min`);
+  let timer = null, end = 0;
+  const stop = (finished) => {
+    clearInterval(timer); timer = null; doUntil = 0;
+    btn.textContent = finished ? 'Again' : `Start ${it.minutes} min`; face.textContent = finished ? 'Done' : fmt(it.minutes * 60000);
+    if (finished) { navigator.vibrate?.(300); const L = state.did || (state.did = {}); L[dayOf()] = (L[dayOf()] || 0) + 1; save(); }
+  };
+  btn.onclick = () => {
+    if (timer) return stop(false);
+    end = Date.now() + it.minutes * 60000; doUntil = end; btn.textContent = 'Stop';
+    timer = setInterval(() => { const left = end - Date.now(); if (left <= 0) stop(true); else face.textContent = fmt(left); }, 500);
+  };
+  const el = h('section', { class: 'card card--do', 'data-i': i },
+    h('div', {}, h('div', { class: 'meta' }, 'Do, not watch'), h('div', { class: 'big' }, it.title), h('p', { class: 'sub' }, it.excerpt), face, btn,
+      h('p', { class: 'note', style: 'margin-top:16px' }, 'While the timer runs, your daily limit stands still.')),
+    h('div', { class: 'count' }, n ? `${i + 1} / ${n}` : `${i + 1}`));
+  el._leave = () => { if (timer) stop(false); }; // swiping on ends it, so it cannot be used as free browsing time
+  return el;
+}
+function lessonDone(it, btn) {
+  const c = (state.courses || []).find((x) => x.id === it.course);
+  if (!c || `course:${c.id}:${c.pos}` !== it.id) return;
+  c.pos++; c.doneDay = dayOf(); save();
+  btn.textContent = 'Done ✓'; btn.disabled = true;
+  toast(c.pos >= c.items.length ? 'Course finished' : `Done. Lesson ${c.pos + 1} comes tomorrow.`);
+}
 function card(it, i, n) {
+  if (it.type === 'do') return doCard(it, i, n);
   const s = srcOf(it.sourceId);
   const kind = { video: 'Video', short: 'Short', article: 'Article', podcast: 'Podcast' }[it.type];
   const isVid = it.type === 'video' || it.type === 'short';
   const text = h('div', {},
-    h('div', { class: 'meta' }, `${catName(s.category)}  ·  ${kind}`),
+    h('div', { class: 'meta' }, [catName(s.category), kind, it.score != null && `Fit ${it.score}/10`, newSince(it) && 'New'].filter(Boolean).join('  ·  ')),
     h('h2', {}, it.title),
     it.type !== 'short' && it.excerpt && h('p', { class: 'excerpt' }, it.excerpt),
+    it.also?.length > 0 && h('p', { class: 'also' }, `Also covered by ${it.also.join(', ')}`),
+    it.via && s.type === 'topic' && isVid && h('button', { class: 'lessbtn', onclick: () => {
+      if (!isBlocked(it)) blocked().push(it.via);
+      save(); toast(`Hidden: ${it.via}. Undo in Settings.`); rebuildUnseen();
+    } }, `Hide everything from ${it.via}`),
     it.doc && h('a', { class: 'doc', href: it.doc, target: '_blank', rel: 'noopener noreferrer' }, 'Source document ↗', h('span', {}, hostOf(it.doc))));
   return h('section', { class: `card card--${it.type}`, 'data-i': i },
     isVid ? videoMedia(it) : it.image && h('div', { class: 'media' }, img(it.image)),
@@ -525,11 +711,11 @@ function card(it, i, n) {
     it.type === 'podcast' && podcastPlayer(it),
     h('div', { class: 'foot' },
       h('span', { class: 'src' }, it.via ? `${it.via}` : s.name, h('span', {}, [it.via && `in ${s.name}`, ago(it.published)].filter(Boolean).join('  ·  '))),
-      followPill(s.id),
+      it.course ? h('button', { class: 'pill on', onclick: (e) => lessonDone(it, e.currentTarget) }, 'Lesson done') : followPill(s.id),
       h('div', { class: 'actions' },
         ...voteButtons(it), h('span', { class: 'gap' }), saveButton(it),
         iconBtn('share', 'Share link', ICON.share, () => share(it)),
-        h('a', { class: 'pill out', href: outHref(it), target: '_blank', rel: 'noopener noreferrer' }, outLabel(it)))),
+        h('a', { class: 'pill out', href: outHref(it), target: '_blank', rel: 'noopener noreferrer', onclick: () => { nudge(it.sourceId, 0.4); save(); } }, outLabel(it)))),
     h('div', { class: 'count' }, n ? `${i + 1} / ${n}` : `${i + 1}`));
 }
 function endCard(n) {
@@ -555,10 +741,10 @@ function autoplaySoon(cardEl) {
 // A card has settled on screen: silence every other card in its list first, then start this one.
 // (A neighbour can stay a fraction of a pixel in view on some phones, so "fully gone" is not a safe signal on its own.)
 function nowCurrent(cardEl) {
-  for (const other of cardEl.parentElement.children) if (other !== cardEl) stopMedia(other);
+  for (const other of cardEl.parentElement.children) if (other !== cardEl) { stopMedia(other); other._leave?.(); }
   autoplaySoon(cardEl);
 }
-function leftView(cardEl) { if (autoCard === cardEl) clearTimeout(autoTimer); stopMedia(cardEl); }
+function leftView(cardEl) { if (autoCard === cardEl) clearTimeout(autoTimer); stopMedia(cardEl); cardEl._leave?.(); }
 const stopFeedMedia = () => { clearTimeout(autoTimer); document.querySelectorAll('#feed .card').forEach(stopMedia); };
 
 let watcher;
@@ -568,7 +754,8 @@ function extendDeck() {
   const d = state.day;
   if (locked || d.exhausted) return;
   const start = d.deck.length;
-  const more = buildDeck(`${d.date}+${start}`, cfg.deckSize, !!(cfg.endless || cfg.testMode));
+  const built = buildDeck(`${d.date}+${start}`, cfg.deckSize, !!(cfg.endless || cfg.testMode));
+  const more = built.length ? extras(built, `${d.date}+${start}`, false) : built;
   const feedEl = $('#feed');
   if (!more.length) {
     d.exhausted = true; save();
@@ -602,6 +789,7 @@ function renderFeed() {
       if (e.isIntersecting && e.intersectionRatio >= 0.6) {
         state.day.pos = +e.target.dataset.i; state.day.max = Math.max(state.day.max ?? 0, state.day.pos); save(); e.target._paint?.();
         if (cfg.endless && state.day.pos >= state.day.deck.length - 5) extendDeck();
+        settle(state.day.deck[state.day.pos]);
         nowCurrent(e.target);
       } else if (e.intersectionRatio < 0.3) leftView(e.target);
     }
@@ -737,7 +925,14 @@ function tick() {
   if (state.day.date !== dayOf()) return startDay(); // midnight: new deck, fresh allowance
   if (locked) { $('#lock')._left.textContent = untilMidnight(); return; }
   if (document.visibilityState !== 'visible' && ![...playing].some((a) => !a._free)) return; // off screen: only a playing podcast counts, and Flow sets never do
+  if (doUntil > now) return; // a "do" timer is running: this time is free
   state.day.usedMs += dt;
+  { // where the time went, for the weekly review; and how long the current card has been up
+    const searching = !$('#search').hidden;
+    if (cur && !searching && $('#settings').hidden) cur.ms += dt;
+    const where = searching ? '_search' : cur ? (cur.it.course ? '_course' : srcOf(cur.it.sourceId).category) : '';
+    if (where) { const L = (state.log || (state.log = {})), day = L[state.day.date] || (L[state.day.date] = {}); day[where] = (day[where] || 0) + dt; }
+  }
   if (!$('#search').hidden) { // search has its own small budget
     state.day.searchMs = (state.day.searchMs || 0) + dt;
     const el = $('#search');
@@ -761,7 +956,7 @@ async function refreshDeck() { // the refresh button, or a pull down on the firs
   sources = feed.sources || []; cats = feed.categories || [];
   const d = state.day;
   d.rev = (d.rev || 0) + 1;
-  const deck = buildDeck(`${d.date}#${d.rev}`, cfg.deckSize, true); // repeats allowed where a category has run out
+  const deck = extras(buildDeck(`${d.date}#${d.rev}`, cfg.deckSize, true), `${d.date}#${d.rev}`, true); // repeats allowed where a category has run out
   for (const it of deck) state.seen[it.id] = d.date;
   Object.assign(d, { deck, pos: 0, max: 0, size: deck.length, exhausted: false });
   save(); renderFeed();
@@ -909,12 +1104,19 @@ function renderSettings() {
     h('h3', {}, 'New you'),
     h('p', { class: 'note' }, 'An interview with Claude about where you are going sets your mix and topics. Nothing you paste leaves this device.'),
     newYouBox(),
+    h('h3', {}, 'Your week'),
+    weekBox(),
+    h('h3', {}, 'Courses'),
+    h('p', { class: 'note' }, 'A YouTube playlist taken in order: one lesson a day, near the top of your cards, until it is finished.'),
+    courseBox(),
     h('h3', {}, 'Feed order'),
     h('p', { class: 'note' }, 'Most relevant puts your topics and upvoted sources first, even if a card is weeks old. Most recent puts new cards first, even if they are a looser fit.'),
     freshRow(),
     h('h3', {}, 'Your topics'),
     h('p', { class: 'note' }, 'Subjects you want more of. Cards that mention one come up first.'),
     topicBox(),
+    blocked().length > 0 && h('h3', {}, 'Hidden channels'),
+    blocked().length > 0 && hiddenBox(),
     h('h3', {}, 'Daily mix'), h('p', { class: 'note' }, "Changes reshape the cards you haven't reached yet today."),
     ...mixRows, h('div', { class: 'total' }, h('span', {}, 'Total'), totalEl),
     h('h3', {}, 'Sources'),
@@ -941,6 +1143,7 @@ function searchItems(q) {
   if (!words.length) return [];
   const hits = [];
   for (const it of feed.items) {
+    if (isBlocked(it)) continue;
     const s = srcOf(it.sourceId);
     const title = it.title.toLowerCase();
     const hay = `${title} ${(it.excerpt || '').toLowerCase()} ${s.name.toLowerCase()} ${(it.via || '').toLowerCase()} ${catName(s.category).toLowerCase()}`;
@@ -1102,6 +1305,14 @@ function renderStory() {
 
 // ---------- boot ----------
 const getJSON = (u) => fetch(u, { cache: 'no-store' }).then((r) => (r.ok ? r.json() : Promise.reject(new Error(u))));
+// A visit starts when you come back after half an hour or more away. What was published since you left leads the deck.
+function newVisit() {
+  const nowIso = new Date().toISOString(), left = state.visit?.left || state.visit?.cur;
+  if (!state.visit) { state.visit = { prev: '', cur: nowIso }; return false; }
+  if (Date.now() - Date.parse(left) <= 30 * 60000) return false;
+  state.visit = { prev: left, cur: nowIso };
+  return true;
+}
 async function boot() {
   const get = getJSON;
   cfg = await get('config.json');
@@ -1111,16 +1322,26 @@ async function boot() {
   if (taste) { taste.mixFromLikes = remapMix(taste.mixFromLikes); taste.mixFromSaves = remapMix(taste.mixFromSaves); }
   load();
   if (state.oldMix) state.oldMix = remapMix(state.oldMix);
+  const cameBack = newVisit();
   for (const c of cats) if (!(c.id in state.mix)) state.mix[c.id] = cfg.defaultMix[c.id] ?? 0; // categories added since the mix was saved
   if (state.timerReset !== cfg.timerReset) { if (state.day) state.day.usedMs = 0; state.timerReset = cfg.timerReset; } // one-off reset from config.json
   startDay();
   if (state.mixReset) { delete state.mixReset; save(); rebuildUnseen(); }
+  else if (cameBack) rebuildUnseen(); // lead with what is new since last time
   if (taste && !locked && state.tasteSeen !== taste.generatedAt) renderStory(); // shown once per import
   setInterval(tick, 1000);
   if (ytOn()) { loadGis().catch(() => {}); ytKeep(); }
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {}); // lets Chrome install it as a full app
-  addEventListener('pagehide', save);
-  document.addEventListener('visibilitychange', () => { last = Date.now(); save(); if (document.visibilityState === 'visible') { checkBuild(); ytKeep(); } });
+  addEventListener('pagehide', () => { if (state.visit) state.visit.left = new Date().toISOString(); save(); });
+  document.addEventListener('visibilitychange', () => {
+    last = Date.now();
+    if (document.visibilityState !== 'visible' && state.visit) state.visit.left = new Date().toISOString();
+    save();
+    if (document.visibilityState === 'visible') {
+      checkBuild(); ytKeep();
+      if (!locked && newVisit()) reloadFeed().then(() => { if ($('#settings').hidden && $('#search').hidden) rebuildUnseen(); });
+    }
+  });
   if (sessionStorage.getItem('pitstop:reloaded') === BUILD && !sessionStorage.getItem('pitstop:told')) { sessionStorage.setItem('pitstop:told', BUILD); toast('Pit Stop updated'); }
   checkBuild();
   const mood = $('#mood input');

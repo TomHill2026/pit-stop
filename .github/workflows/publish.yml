@@ -33,6 +33,8 @@ jobs:
           else
             echo "No previous feed; starting fresh"
           fi
+      - name: Bring in the fit scores (optional; made on the owner's computer, kept on the scores branch)
+        run: curl -fsSL "https://raw.githubusercontent.com/${{ github.repository }}/scores/scores.json" -o scores.json || echo "No scores yet"
       - name: Fetch every source
         run: node scripts/fetch.mjs
         env:

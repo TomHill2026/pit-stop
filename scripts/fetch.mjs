@@ -243,6 +243,35 @@ export async function searchYouTube(src, key = YT_KEY) {
     }));
 }
 
+// --- One story, one card: the same story from several outlets is linked together ---
+const STOP = new Set('about after again against ahead amid among around before behind being between could during every first from have here into just last more most much over says said should since some still than that their them then there these they this those through under until what when where which while will with would your years year week today live news video watch report update latest could does make makes made take takes'.split(' '));
+const words = (t = '') => new Set(t.toLowerCase().replace(/[’']s\b/g, '').replace(/ [-–—|] [^-–—|]{2,40}$/, '') // drop a trailing "- Outlet name"
+  .split(/[^a-z0-9]+/).filter((w) => w.length > 3 && !STOP.has(w)).map((w) => w.slice(0, 6)));
+export function sameStory(a, b) { // a, b: word sets from two headlines
+  if (a.size < 4 || b.size < 4) return false;
+  let both = 0;
+  for (const w of a) if (b.has(w)) both++;
+  return both >= 4 && both / (a.size + b.size - both) >= 0.5;
+}
+// Marks copies with dup (the id of the card that is kept) and lists the other outlets on the kept card in also.
+export function linkStories(items, sources) {
+  const src = new Map(sources.map((s) => [s.id, s]));
+  for (const it of items) { delete it.dup; delete it.also; }
+  const arts = items.filter((it) => it.type === 'article' && it.title && Date.parse(it.published))
+    .map((it) => ({ it, w: words(it.title), t: Date.parse(it.published), topic: src.get(it.sourceId)?.type === 'topic' }))
+    .sort((x, y) => x.topic - y.topic || y.t - x.t); // a followed source keeps the card ahead of a search result
+  const heads = [];
+  for (const a of arts) {
+    const head = heads.find((h) => h.it.sourceId !== a.it.sourceId && Math.abs(h.t - a.t) < 3 * 864e5 && sameStory(h.w, a.w));
+    if (!head) { heads.push(a); continue; }
+    a.it.dup = head.it.id;
+    const name = a.it.via || src.get(a.it.sourceId)?.name;
+    const also = head.it.also || (head.it.also = []);
+    if (name && !also.includes(name) && also.length < 3) also.push(name);
+  }
+  return arts.length - heads.length;
+}
+
 // only: fetch just the source with this id and keep everything else as it was (used when a topic is pinned).
 export async function main(only) {
   const { sources, categories } = JSON.parse(await readFile(SOURCES, 'utf8'));
@@ -307,6 +336,15 @@ export async function main(only) {
     if (!it.videoId || typeOf.get(it.sourceId) !== 'topic') continue;
     if (haveVideo.has(it.videoId)) items.splice(i--, 1); else haveVideo.add(it.videoId);
   }
+
+  const copies = linkStories(items, sources);
+  // scores.json (optional, made by scripts/score.mjs): how well each item fits your goals, 0 to 10
+  let scored = 0;
+  try {
+    const { scores = {} } = JSON.parse(await readFile(path.join(ROOT, 'scores.json'), 'utf8'));
+    for (const it of items) { const n = scores[it.id]; if (Number.isInteger(n) && n >= 0 && n <= 10) { it.score = n; scored++; } }
+  } catch { /* no scores yet */ }
+  console.log(`${copies} repeated stories linked, ${scored} items scored`);
 
   const now = new Date().toISOString();
   await writeFile(OUT, JSON.stringify({

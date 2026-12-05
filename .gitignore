@@ -3,6 +3,7 @@ public/taste.json
 instagram-rules.json
 # Generated
 public/feed.json
+scores.json
 fetch.log
 .DS_Store
 .claude/

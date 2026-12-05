@@ -18,6 +18,7 @@ Node lives at `~/.local/node/bin/node` on this laptop. Add it to your PATH or us
 | `sources.json` | The source library. Edit this to add or remove feeds. |
 | `scripts/fetch.mjs` | Fetcher. Failed feeds are logged to `fetch.log` and keep their last good items. |
 | `public/config.json` | Starting daily limit (`allowanceMinutes`, 180), default category mix, and `endless` (true = keep scrolling, cards arrive in batches of `deckSize`; false = a fixed deck of `deckSize` cards a day). `"testMode": true` adds a "Reset timer" button in Settings. |
+| `scripts/score.mjs` | Optional scorer, run on your own computer: asks Claude how well each new item fits your goals. See "Fit scores". |
 | `public/feed.json` | Fetcher output. The app reads only this. |
 | `public/` | The whole app. Deploy this folder as static files. |
 
@@ -128,7 +129,7 @@ The second slider blends two mixes: at "New you" you get the Daily mix from Sett
 
 ## Autoplay and sound
 
-Videos start by themselves about half a second after a card settles on screen, and stop when you swipe away. Sound is off every time the app opens. Tap a video near its edges to turn sound on; it stays on for the rest of that visit, and another tap there mutes it again. Tap the middle of a video to pause it, and tap anywhere on it to carry on. Press and hold a video to pause it until you let go. A web page cannot read the phone's silent switch or volume buttons, so those do not change anything. The in-card player has no scrubber; "YouTube ↗" opens the full player. Shorts fill the whole card with the caption over the bottom of the video. Podcasts still need a tap. With `"youtubeAccount": true` in `public/config.json` videos play through youtube.com, so someone signed in to YouTube in the same browser gets their Premium benefits and the watch is added to their YouTube history; set it to `false` for the no-cookie player. Set `"autoplay": false` in `public/config.json` to go back to tap-to-play.
+Videos start by themselves about half a second after a card settles on screen, and stop when you swipe away. Sound is off every time the app opens. Tap a video near its edges to turn sound on; it stays on for the rest of that visit, and another tap there mutes it again. Tap the middle of a video to pause it, and tap anywhere on it to carry on. Press and hold a video to pause it until you let go. A web page cannot read the phone's silent switch or volume buttons, so those do not change anything. The in-card player has no scrubber; "YouTube ↗" opens the full player. The player is cropped a little above and below so YouTube's title bar and buttons stay out of view and only the picture shows; the title is on the card underneath. Shorts fill the whole card with the caption over the bottom of the video. Podcasts still need a tap. With `"youtubeAccount": true` in `public/config.json` videos play through youtube.com, so someone signed in to YouTube in the same browser gets their Premium benefits and the watch is added to their YouTube history; set it to `false` for the no-cookie player. Set `"autoplay": false` in `public/config.json` to go back to tap-to-play.
 
 ## YouTube likes
 
@@ -146,6 +147,24 @@ To get a client ID (free, about ten minutes, once):
 4. Copy the client ID (it ends `.apps.googleusercontent.com`) into `googleClientId` and push. It is an identifier, not a secret; never put the client *secret* in this repository.
 
 Things to expect: Google shows an "app isn't verified" screen the first time (Advanced → continue), and the permission it asks for is the broad "manage your YouTube account", because YouTube has no narrower one for likes. Pit Stop only ever calls the like endpoint. While the project is in Testing, Google withdraws the approval after seven days and you approve again, and anyone else using your copy must be added as a test user. To stop the weekly approval, set the project to **In production** (Audience → Publish app) without submitting it for verification: the "isn't verified" screen stays, the seven-day limit goes. A friend with their own fork makes their own client ID. The free daily quota covers about 200 likes.
+
+## Keeping the feed sharp
+
+**Fit scores.** `scripts/score.mjs` reads the published feed and asks Claude to rate each new item from 0 to 10 against your goals. It uses the Claude Code sign-in on your computer (`claude -p`, the small Haiku model, every tool switched off), so there is no API key and no extra bill. Your goals are read from `focus.json` next to the script, or from `my-profile.json`; they stay on your computer. Only the numbers are uploaded, to a `scores` branch of the repository (`scores.json`), and the publish workflow copies them onto the items. In the app a card shows "Fit 7/10"; inside each category the better fits are drawn more often and come first, and items rated 0 or 1 (clickbait, sales pitches, link roundups) are left out. Only the "New you" categories are scored. Comedy, sport and the rest are not judged. `node scripts/score.mjs --dry` scores a sample of 40 and prints it without uploading. Feed text is treated as untrusted: the model cannot use tools and only lines of the form `number: rating` are read from its answer.
+
+**It learns from what you do.** Besides your votes, a source gains a little when you save a card, open its link, or stay on it for more than 20 seconds, and loses a little when you swipe past in under 2.5 seconds. The effect is small, capped, and fades by 3% a day, so a few days of different behaviour changes it.
+
+**Hide a channel.** A video found by a topic search has "Hide everything from <channel>" under it. Hidden channels are listed in Settings under "Hidden channels" with "Show again".
+
+**New first.** When you come back after more than half an hour away, cards published since your last visit come first and are marked "New".
+
+**One story, one card.** When several outlets run the same story within three days (their headlines share most of their words), you get one card, with "Also covered by …" under it. If you do not follow the outlet that holds the card, the next outlet's version is shown instead.
+
+**Courses.** Settings > Courses: paste a YouTube playlist link (needs the YouTube connection). The playlist is taken in order, one lesson a day as the second card of the day, with a "Lesson done" button. Time on a lesson is listed apart from the feed in "Your week".
+
+**"Do" cards.** About one card in fifteen is not something to watch: it names a small action (move, sit still, send the message you are putting off) or one of your focus areas, with a timer of 2 to 20 minutes. While the timer runs your daily limit stands still. Change how often with `"doEvery"` in `public/config.json` (0 turns them off).
+
+**Your week.** Settings > Your week compares where the last seven days of time went, by category, with the share you set in Daily mix, and counts course time and finished "do" cards. It is kept on the phone only.
 
 ## Categories
 

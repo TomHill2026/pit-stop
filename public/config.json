@@ -7,6 +7,8 @@
   "_googleClientId": "Optional. A Google OAuth client ID (Web application). When set, Settings shows Connect YouTube and upvotes on videos become likes on YouTube. See the README.",
   "googleClientId": "143684364196-hogjrop302rnprrv9bq1cebj7is62e78.apps.googleusercontent.com",
   "deckSize": 30,
+  "_doEvery": "A \"do\" card (something to do instead of watch, with a timer) appears about once in this many cards. 0 switches them off.",
+  "doEvery": 15,
   "allowanceMinutes": 180,
   "searchMinutes": 10,
   "mixVersion": 3,
