@@ -122,7 +122,7 @@ Videos start by themselves about half a second after a card settles on screen, a
 
 With a Google client ID in `public/config.json` (`googleClientId`), Settings → YouTube has a Connect button. Once connected, upvoting a video card likes that video on your YouTube account, and taking the upvote off removes the like. Videos you had already upvoted are sent when you connect. Downvotes, articles and podcasts are not sent anywhere.
 
-Google's sign-in lasts about an hour and is kept in memory only. After that, your next upvote on a video opens a Google window for a moment. If that window is closed or there is no connection, the vote is kept and the like waits (Settings shows how many are waiting, with a Send now button). Disconnect withdraws the permission.
+Google's sign-in lasts about an hour and is kept in memory only. Pit Stop renews it by itself, with no window, each time the app opens and shortly before it runs out. That works for as long as you stay signed in to Google in the same browser and the browser lets Google's cookies through inside the app (Chrome's default). When it cannot, your next upvote on a video opens a Google window for a moment instead, and Settings says why. If that window is closed or there is no connection, the vote is kept and the like waits (Settings shows how many are waiting, with a Send now button). Disconnect withdraws the permission.
 
 Watch history is separate and needs no setup beyond being signed in to youtube.com in the same browser: with `"youtubeAccount": true` the videos play through YouTube's own player, which records the watch the way any embedded video does. YouTube has no way for an app to add to watch history directly.
 
@@ -130,10 +130,10 @@ To get a client ID (free, about ten minutes, once):
 
 1. Go to https://console.cloud.google.com, create a project, and under APIs & Services → Library enable **YouTube Data API v3**.
 2. APIs & Services → OAuth consent screen (Google Auth Platform): audience **External**, leave it in **Testing**, and add your own Google address as a test user.
-3. Clients → Create client → **Web application**. Under Authorised JavaScript origins add `https://<your-username>.github.io` (and `http://localhost:4173` to use it on the laptop). No redirect URI is needed.
+3. Clients → Create client → **Web application**. Under Authorised JavaScript origins add `https://<your-username>.github.io` (and `http://localhost:4173` to use it on the laptop). Under Authorised redirect URIs add `https://<your-username>.github.io/pit-stop/auth.html`; this is what lets the sign-in renew itself.
 4. Copy the client ID (it ends `.apps.googleusercontent.com`) into `googleClientId` and push. It is an identifier, not a secret; never put the client *secret* in this repository.
 
-Things to expect: Google shows an "app isn't verified" screen the first time (Advanced → continue), and the permission it asks for is the broad "manage your YouTube account", because YouTube has no narrower one for likes. Pit Stop only ever calls the like endpoint. While the project is in Testing, Google may ask you to approve again every week or so, and anyone else using your copy must be added as a test user; a friend with their own fork makes their own client ID. The free daily quota covers about 200 likes.
+Things to expect: Google shows an "app isn't verified" screen the first time (Advanced → continue), and the permission it asks for is the broad "manage your YouTube account", because YouTube has no narrower one for likes. Pit Stop only ever calls the like endpoint. While the project is in Testing, Google withdraws the approval after seven days and you approve again, and anyone else using your copy must be added as a test user. To stop the weekly approval, set the project to **In production** (Audience → Publish app) without submitting it for verification: the "isn't verified" screen stays, the seven-day limit goes. A friend with their own fork makes their own client ID. The free daily quota covers about 200 likes.
 
 ## Categories
 

@@ -253,7 +253,8 @@ const iconBtn = (cls, label, svg, onclick) => h('button', { class: 'icon ' + cls
 // Needs "googleClientId" in config.json. The Google sign-in token lives in memory only (about an hour);
 // likes that could not be sent wait in state.ytQueue and go out the next time a token is available.
 const YT_SCOPE = 'https://www.googleapis.com/auth/youtube.force-ssl';
-const yt = { token: null, exp: 0, client: null, gis: null, busy: false, quiet: 0, res: null, rej: null };
+const yt = { token: null, exp: 0, client: null, gis: null, busy: false, quiet: 0, res: null, rej: null, silent: null, why: '', timer: 0 };
+const ytLive = () => !!yt.token && Date.now() < yt.exp;
 const ytOn = () => !!cfg.googleClientId && !!state.ytLinked;
 const ytWaiting = () => Object.keys(state.ytQueue || {}).length;
 function loadGis() {
@@ -269,12 +270,42 @@ async function ytAuth() { // opens a Google window, so it must start from a tap
     client_id: cfg.googleClientId, scope: YT_SCOPE,
     callback: (r) => {
       if (r.access_token && google.accounts.oauth2.hasGrantedAllScopes(r, YT_SCOPE)) {
-        yt.token = r.access_token; yt.exp = Date.now() + ((+r.expires_in || 3600) - 60) * 1000; yt.res?.();
+        ytGot(r.access_token, r.expires_in); yt.res?.();
       } else yt.rej?.(new Error(r.error || 'denied'));
     },
     error_callback: (e) => yt.rej?.(new Error(e?.type || 'closed')),
   });
   return new Promise((res, rej) => { yt.res = res; yt.rej = rej; yt.client.requestAccessToken({ prompt: '' }); });
+}
+// Google's sign-in only lasts an hour. This renews it with no window at all, through a hidden frame: Google answers straight away
+// when you are still signed in to it in this browser and have already approved Pit Stop. Anything else fails and the tap-to-sign-in
+// window is used instead. Needs <site>/auth.html listed as an authorised redirect URI on the Google client.
+function ytSilent() {
+  return yt.silent ||= new Promise((res, rej) => {
+    const id = crypto.randomUUID?.() || String(Math.random()).slice(2);
+    const u = new URL('https://accounts.google.com/o/oauth2/v2/auth');
+    u.search = new URLSearchParams({ client_id: cfg.googleClientId, redirect_uri: new URL('auth.html', location.href).href, response_type: 'token', scope: YT_SCOPE, prompt: 'none', state: id });
+    const f = h('iframe', { src: u.href, hidden: true, 'aria-hidden': 'true', tabindex: '-1' });
+    const done = (err) => { clearTimeout(t); removeEventListener('message', on); f.remove(); yt.silent = null; yt.why = err || ''; if (err) rej(new Error(err)); else res(); };
+    const on = (e) => {
+      if (e.origin !== location.origin || e.source !== f.contentWindow || typeof e.data?.pitstopAuth !== 'string') return;
+      const p = new URLSearchParams(e.data.pitstopAuth);
+      if (p.get('state') !== id) return;
+      if (p.get('access_token')) { ytGot(p.get('access_token'), p.get('expires_in')); done(); } else done(p.get('error') || 'failed');
+    };
+    addEventListener('message', on);
+    const t = setTimeout(() => done('no_answer'), 4000);
+    document.body.append(f);
+  });
+}
+function ytGot(token, seconds) {
+  yt.token = token; yt.exp = Date.now() + ((+seconds || 3600) - 60) * 1000; yt.why = '';
+  clearTimeout(yt.timer); yt.timer = setTimeout(ytKeep, Math.max(60000, yt.exp - Date.now() - 4 * 60000)); // renew a few minutes early
+}
+async function ytKeep() { // keep the sign-in alive while the app is open and on screen; send anything that was waiting
+  if (!ytOn() || document.visibilityState !== 'visible') return;
+  if (!ytLive() || yt.exp - Date.now() < 5 * 60000) { try { await ytSilent(); } catch { return; } finally { if ($('#yt-box')) paintYtBox(); } }
+  ytFlush(false);
 }
 function ytVote(it, was, now) {
   if (!ytOn() || !it.videoId || was === now) return;
@@ -290,8 +321,9 @@ async function ytFlush(fromTap) {
   yt.busy = true;
   let sent = 0, stop = '';
   try {
-    if (!(yt.token && Date.now() < yt.exp)) {
-      if (!fromTap || Date.now() < yt.quiet) return; // no token, and not the moment to ask for one
+    if (!ytLive() && !yt.why) { try { await ytSilent(); } catch {} } // first the quiet way
+    if (!ytLive()) {
+      if (!fromTap || Date.now() < yt.quiet) return; // no sign-in, and not the moment to open a window for one
       try { await ytAuth(); } catch { yt.quiet = Date.now() + 10 * 60000; stop = 'Saved here. It goes to YouTube next time you sign in.'; return; }
     }
     for (const [vid, rating] of Object.entries(q)) {
@@ -331,7 +363,8 @@ function ytDisconnect() {
 function paintYtBox() {
   const box = $('#yt-box'); if (!box) return;
   const liked = Object.keys(state.ytLiked || {}).length, waiting = ytWaiting();
-  const live = yt.token && Date.now() < yt.exp;
+  const live = ytLive();
+  const why = { no_answer: 'Google did not answer', login_required: 'you are signed out of Google in this browser', interaction_required: 'Google wants you to choose an account', consent_required: 'Google wants you to approve Pit Stop again', access_denied: 'Google refused' }[yt.why] || yt.why;
   box.replaceChildren(...(!cfg.googleClientId ? [
     h('p', { class: 'note' }, 'Not set up. To send your upvotes to YouTube as likes, add a Google client ID to config.json (the README has the steps).'),
   ] : !state.ytLinked ? [
@@ -339,7 +372,8 @@ function paintYtBox() {
     h('button', { class: 'pill on', onclick: ytConnect }, 'Connect YouTube'),
   ] : [
     h('p', { class: 'limits' }, 'Connected', h('br'), h('span', {}, `${num(liked)} ${liked === 1 ? 'like' : 'likes'} sent${waiting ? `, ${num(waiting)} waiting` : ''}`)),
-    h('p', { class: 'note', style: 'margin-top:10px' }, live ? 'Upvotes on videos go to YouTube straight away.' : 'Google signs you out after about an hour. Your next upvote on a video opens a Google window for a moment to sign back in.'),
+    h('p', { class: 'note', style: 'margin-top:10px' }, live ? 'Signed in. Upvotes on videos go to YouTube straight away, and Pit Stop renews the sign-in by itself for as long as you stay signed in to Google in this browser.'
+      : yt.why ? `Pit Stop could not renew the Google sign-in by itself (${why}). Your next upvote on a video opens a Google window for a moment to sign back in.` : 'Signing in to Google…'),
     h('div', { style: 'display:flex;gap:8px;flex-wrap:wrap' },
       (waiting > 0 || !live) && h('button', { class: 'pill on', onclick: async () => { if (ytWaiting()) { yt.quiet = 0; ytFlush(true); } else { try { await ytAuth(); } catch {} paintYtBox(); } } }, waiting ? 'Send now' : 'Sign back in'),
       h('button', { class: 'pill', onclick: ytDisconnect }, 'Disconnect')),
@@ -1066,10 +1100,10 @@ async function boot() {
   if (state.mixReset) { delete state.mixReset; save(); rebuildUnseen(); }
   if (taste && !locked && state.tasteSeen !== taste.generatedAt) renderStory(); // shown once per import
   setInterval(tick, 1000);
-  if (ytOn()) loadGis().catch(() => {});
+  if (ytOn()) { loadGis().catch(() => {}); ytKeep(); }
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {}); // lets Chrome install it as a full app
   addEventListener('pagehide', save);
-  document.addEventListener('visibilitychange', () => { last = Date.now(); save(); if (document.visibilityState === 'visible') checkBuild(); });
+  document.addEventListener('visibilitychange', () => { last = Date.now(); save(); if (document.visibilityState === 'visible') { checkBuild(); ytKeep(); } });
   if (sessionStorage.getItem('pitstop:reloaded') === BUILD && !sessionStorage.getItem('pitstop:told')) { sessionStorage.setItem('pitstop:told', BUILD); toast('Pit Stop updated'); }
   checkBuild();
   const mood = $('#mood input');

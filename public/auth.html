@@ -1,0 +1,8 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Pit Stop sign-in</title>
+<script>
+// Google sends Pit Stop's hidden sign-in frame back to this page with a short-lived token in the address.
+// It hands that to the app that opened it, on this same site, and does nothing else.
+if (parent !== window) parent.postMessage({ pitstopAuth: location.hash.slice(1) }, location.origin);
+</script>
