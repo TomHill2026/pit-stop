@@ -30,6 +30,19 @@ const ICON = {
 let cfg, feed, state, sources, cats, taste;
 let locked = false;
 const playing = new Set(); // audio elements currently playing
+// Picking up a new version: the publish step stamps index.html and version.json with the same id. An app left open for days
+// would otherwise keep running old code, so it looks now and then and reloads itself once when the published id has moved on.
+const BUILD = document.querySelector('meta[name="build"]')?.content || 'dev';
+let buildChecked = 0;
+async function checkBuild(force) {
+  if (BUILD === 'dev' || (!force && Date.now() - buildChecked < 5 * 60000)) return;
+  buildChecked = Date.now();
+  try {
+    const { v } = await (await fetch('version.json', { cache: 'no-store' })).json();
+    if (!v || v === BUILD || sessionStorage.getItem('pitstop:reloaded') === v || playing.size) return;
+    sessionStorage.setItem('pitstop:reloaded', v); save(); location.reload();
+  } catch {}
+}
 
 // ---------- state ----------
 function load() {
@@ -690,6 +703,7 @@ let refreshing = false;
 async function refreshDeck() { // the refresh button, or a pull down on the first card
   if (locked || refreshing) return;
   refreshing = true; $('#refresh-btn').classList.add('spin');
+  await checkBuild(true); // a newer version of the app reloads the page here
   const before = feed.generatedAt;
   feed = await getJSON('feed.json').catch(() => feed); // pick up anything the fetcher has added
   refreshing = false; $('#refresh-btn').classList.remove('spin');
@@ -1055,7 +1069,9 @@ async function boot() {
   if (ytOn()) loadGis().catch(() => {});
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {}); // lets Chrome install it as a full app
   addEventListener('pagehide', save);
-  document.addEventListener('visibilitychange', () => { last = Date.now(); save(); });
+  document.addEventListener('visibilitychange', () => { last = Date.now(); save(); if (document.visibilityState === 'visible') checkBuild(); });
+  if (sessionStorage.getItem('pitstop:reloaded') === BUILD && !sessionStorage.getItem('pitstop:told')) { sessionStorage.setItem('pitstop:told', BUILD); toast('Pit Stop updated'); }
+  checkBuild();
   const mood = $('#mood input');
   const paintMood = () => { $('#mood').classList.toggle('low', state.mood < 0.4); $('#mood').classList.toggle('high', state.mood > 0.6); };
   mood.value = Math.round(state.mood * 100); paintMood();

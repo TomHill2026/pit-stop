@@ -49,7 +49,7 @@ In test mode, Settings → Limits also has a "Reset timer" button.
 
 Live at https://tomhill2026.github.io/pit-stop/ from the public repository `TomHill2026/pit-stop`. `.github/workflows/publish.yml` runs every 15 minutes (and on every push; GitHub can start scheduled runs a few minutes late): it fetches all sources on GitHub's servers and publishes `public/`. `feed.json` is not stored in the repository; each run starts from the feed that is live.
 
-To change the published app, edit files here, then commit and push. `public/taste.json`, `instagram-rules.json` and `fetch.log` are git-ignored and never uploaded; the Insta slider online uses `instaMix` in `public/config.json`. Pinning topics from inside the app does not work on the published site: add the topic line to `sources.json` and push. GitHub pauses the hourly schedule after 60 days without a push.
+To change the published app, edit files here, then commit and push. Each publish stamps `index.html` and `version.json` with the commit id; an open app compares the two when it comes back on screen (at most every five minutes) and on refresh, and reloads itself once when a newer version is out. `public/taste.json`, `instagram-rules.json` and `fetch.log` are git-ignored and never uploaded; the Insta slider online uses `instaMix` in `public/config.json`. Pinning topics from inside the app does not work on the published site: add the topic line to `sources.json` and push. GitHub pauses the hourly schedule after 60 days without a push.
 
 ## Instagram import
 

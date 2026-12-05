@@ -8,3 +8,4 @@ fetch.log
 .claude/
 # Your own full profile code (private)
 my-profile.json
+public/version.json

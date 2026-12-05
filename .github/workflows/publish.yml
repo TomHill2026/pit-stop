@@ -39,6 +39,11 @@ jobs:
         run: tail -n 20 fetch.log || true
       - name: Never publish the personal Instagram summary
         run: rm -f public/taste.json
+      - name: Stamp the build so open apps can tell a new version is out
+        run: |
+          sed -i "s/name=\"build\" content=\"dev\"/name=\"build\" content=\"$GITHUB_SHA\"/" public/index.html
+          echo "{\"v\":\"$GITHUB_SHA\"}" > public/version.json
+          grep -c "$GITHUB_SHA" public/index.html
       - uses: actions/upload-pages-artifact@v3
         with:
           path: public
