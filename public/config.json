@@ -3,6 +3,7 @@
   "timerReset": 1,
   "endless": true,
   "autoplay": true,
+  "youtubeAccount": true,
   "deckSize": 30,
   "allowanceMinutes": 180,
   "searchMinutes": 10,

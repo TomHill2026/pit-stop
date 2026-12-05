@@ -294,7 +294,9 @@ function videoMedia(it) {
     // only allow sound once the page has been tapped). A web page cannot read the phone's silent switch or volume keys.
     let on = soundOn && navigator.userActivation?.hasBeenActive !== false;
     const frame = h('iframe', {
-      src: `https://www.youtube-nocookie.com/embed/${it.videoId}?autoplay=1&playsinline=1&rel=0&controls=0&enablejsapi=1&mute=${on ? 0 : 1}`,
+      // youtubeAccount in config.json: true plays through youtube.com, so a viewer signed in to YouTube in this browser gets their
+      // Premium (no adverts) and the watch lands in their YouTube history; false uses the no-cookie player, which knows nobody.
+      src: `https://www.${cfg.youtubeAccount ? 'youtube' : 'youtube-nocookie'}.com/embed/${it.videoId}?autoplay=1&playsinline=1&rel=0&controls=0&enablejsapi=1&mute=${on ? 0 : 1}`,
       allow: 'autoplay; encrypted-media; picture-in-picture; fullscreen', allowfullscreen: true,
       referrerpolicy: 'strict-origin-when-cross-origin', title: it.title, tabindex: -1,
     });
