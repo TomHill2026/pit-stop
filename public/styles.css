@@ -178,7 +178,8 @@ html, body, #feed { overscroll-behavior-y: contain; } /* our own pull-to-refresh
 .doc span:last-child { margin-left: 6px; color: var(--dim); font-weight: 400; }
 .more { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
 /* folded: a Short shows who, what and one line; a video adds its why; an article and a podcast also show their opening lines */
-.item:not(.open) :is(.also, .lessbtn) { display: none; }
+.tags { margin-top: 10px; font-size: var(--fs-1); font-weight: 600; letter-spacing: 0.05em; text-transform: uppercase; color: var(--dim); }
+.item:not(.open) :is(.also, .lessbtn, .tags) { display: none; }
 .card--short:not(.open) :is(.why, .points, .doc), .card--video:not(.open) .points, .card--video:not(.open):not(.lesson) .excerpt { display: none; }
 .card--podcast:not(.open) .excerpt { -webkit-line-clamp: 2; }
 .item.open .excerpt { -webkit-line-clamp: 8; }
@@ -407,3 +408,7 @@ details.grp[open] > summary { border-bottom: 1px solid var(--line); }
   .bg, .media img { transition: none; }
 }
 @media (max-height: 680px) { .card--article:not(.open) .excerpt { -webkit-line-clamp: 2; } }
+
+/* Settings: what it has learned */
+.chips { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+.points.plain { margin-top: 8px; font-size: var(--fs-2); }

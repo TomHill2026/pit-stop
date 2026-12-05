@@ -1,5 +1,5 @@
 // Pit Stop: a capped, finite daily feed. All state lives in localStorage.
-import { rng, shuffle, weightOf, fitOf, quotas, spaceOut, tidy, RECALL_DAYS, recallDue, pack, unpack, weakSources } from './lib.js';
+import { rng, shuffle, weightOf, fitOf, quotas, spaceOut, tidy, RECALL_DAYS, recallDue, pack, unpack, weakSources, SIGNAL, tagsIn, learnTags, liftOf, tasteOf, unknownTo, fade, retune } from './lib.js';
 // The preview copy (the same site under /next/) keeps its own saved state, so trying a change there never touches the real app.
 const PREVIEW = location.pathname.includes('/next/');
 const KEY = PREVIEW ? 'pitstop:next' : 'pitstop:v1';
@@ -55,7 +55,7 @@ async function checkBuild(force) {
 function load() {
   let s = {};
   try { s = JSON.parse(localStorage.getItem(KEY)) || {}; } catch { /* fresh start */ }
-  state = { mix: { ...cfg.defaultMix }, unfollowed: [], seen: {}, votes: {}, saved: [], notes: [], day: null, mood: 0.5, ...s };
+  state = { mix: { ...cfg.defaultMix }, unfollowed: [], seen: {}, votes: {}, saved: [], notes: [], day: null, mood: 0.5, taste: {}, sig: [], rules: [], ...s };
   if (state.mixVersion !== cfg.mixVersion) { // the category list changed: start from the new default mix
     state.mix = { ...cfg.defaultMix }; state.mixVersion = cfg.mixVersion; state.mixReset = true;
   }
@@ -111,15 +111,49 @@ function nudge(sourceId, by) {
   if (Math.abs(l[sourceId]) < 0.05) delete l[sourceId];
 }
 const EXTRA = new Set(['do', 'recall', 'review', 'checkin']); // cards the app deals itself: nothing to judge a source by
+// What you do also teaches the phone which subjects and kinds of piece to deal more of. Every scored item carries a few tags
+// (the kind of piece, then what it is about); a signal moves the weight of each one (state.taste), and is kept in a short log
+// (state.sig) that your computer reads from the private backup to write a profile of what you use. Nothing here is published.
+let byId = new Map(); // the feed's items by id
+const tagsFor = (it) => tagsIn(it?.tags?.length ? it.tags : byId.get(it?.id)?.tags);
+function signal(a, it, undo = false) {
+  if (!it?.id || EXTRA.has(it.type) || it.course) return;
+  const tags = tagsFor(it), log = state.sig || [];
+  if (tags.length) state.taste = learnTags(state.taste, tags, (undo ? -1 : 1) * SIGNAL[a]);
+  if (undo) { const k = log.findIndex((x) => x.a === a && x.id === it.id); if (k >= 0) log.splice(k, 1); state.sig = log; return; }
+  if (a !== 'skip' && a !== 'watch') acted.add(it.id);
+  let next = [{ a, id: it.id, t: tidy(it.title, 110), g: tags, s: it.sourceId, at: Date.now() }, ...log];
+  if (a === 'skip' || a === 'watch') { let n = 0; next = next.filter((x) => x.a !== a || ++n <= 60); } // the weak signals never crowd out the strong ones
+  state.sig = next.slice(0, 400);
+}
+const acted = new Set(); // cards you did something deliberate with this visit: moving on quickly afterwards is not a skip
+const opened = new Set(); // opening the same item twice in a visit counts once
+function openedOut(it) { nudge(it.sourceId, 0.4); if (!opened.has(it.id)) { opened.add(it.id); signal('open', it); } save(); }
 let cur = null; // the feed card on screen now: { it, ms on screen }
 const judged = new Set();
 function settle(it) {
   if (cur && cur.it.id === it?.id) return;
   if (cur && !judged.has(cur.it.id) && !EXTRA.has(cur.it.type)) {
-    if (cur.ms < 2500) { nudge(cur.it.sourceId, -0.15); judged.add(cur.it.id); }
-    else if (cur.ms > 20000) { nudge(cur.it.sourceId, 0.25); judged.add(cur.it.id); watchedCard(cur.it); }
+    if (cur.ms < 2500) { if (!acted.has(cur.it.id)) { nudge(cur.it.sourceId, -0.15); signal('skip', cur.it); } judged.add(cur.it.id); }
+    else if (cur.ms > 20000) { nudge(cur.it.sourceId, 0.25); signal('watch', cur.it); judged.add(cur.it.id); watchedCard(cur.it); }
   }
   cur = it ? { it, ms: 0 } : null;
+}
+// A deliberate signal (a vote, a save, a note, "Done it") reorders the cards you have not reached yet, there and then: liked
+// subjects move up the queue, disliked ones move back. The card on screen and the next one stay where they are.
+function retuneAhead() {
+  const d = state.day;
+  if (!d || locked) return;
+  const from = Math.max(d.pos, d.max ?? 0) + 2, tail = d.deck.slice(from);
+  if (tail.length < 3) return;
+  const next = spaceOut(retune(tail, state.taste, 3, tagsFor)); // tagsFor: a card dealt before the tags arrived finds them in the feed
+  if (next.every((it, k) => it === tail[k])) return;
+  d.deck = [...d.deck.slice(0, from), ...next]; save();
+  const feedEl = $('#feed'), at = new Map([...feedEl.children].map((el) => [+el.dataset.i, el]));
+  const els = next.map((it) => at.get(from + tail.indexOf(it)));
+  if (els.some((el) => !el)) return void renderFeed(); // the page and the deck have drifted apart: draw it again
+  const after = at.get(from + tail.length - 1).nextSibling; // the end card, if there is one
+  els.forEach((el, k) => { el.dataset.i = from + k; feedEl.insertBefore(el, after); });
 }
 // Channels hidden from topic cards, and "new since you were last here".
 const blocked = () => state.blocked || (state.blocked = []);
@@ -168,6 +202,9 @@ function buildDeck(seed, size = cfg.deckSize, reuse = false) {
   // upvoted sources come up more, downvoted ones less, and every pick makes a repeat less likely.
   const scores = sourceScores(true), hit = interestMatcher();
   const fit = (it) => fitOf(it.score); // scored against your goals: 3 is neutral, 10 is 2.4x
+  // What the phone has learned from what you do with cards: an item whose tags you lean toward is up to 4x as likely to be dealt, away from 4x less.
+  const T = state.taste || {}, learned = Object.keys(T).length > 0;
+  const like = (it) => tasteOf(T, it.tags);
   // Feed order setting: 0 = most relevant (your topics and votes decide, age ignored), 1 = most recent (new cards first, topics barely matter).
   const fresh = state.fresh ?? 0.5, now = Date.now();
   const hitBoost = 1 + 6 * (1 - fresh); // 7x at relevant, 4x in the middle, 1x at recent
@@ -177,7 +214,8 @@ function buildDeck(seed, size = cfg.deckSize, reuse = false) {
     const bySource = new Map();
     for (const it of pool) if (catOf[it.sourceId] === q.id) (bySource.get(it.sourceId) || bySource.set(it.sourceId, []).get(it.sourceId)).push(it);
     // Cards matching one of your interests move to the front of their source, and that source is 4x as likely to be drawn next.
-    const byFit = (list) => list.map((x, k) => [x, k]).sort((a, b) => (b[0].score ?? 5) - (a[0].score ?? 5) || a[1] - b[1]).map((x) => x[0]); // best fit first, then newest
+    const rank = (it) => (it.score ?? 5) + liftOf(T, it.tags);
+    const byFit = (list) => list.map((x, k) => [x, k]).sort((a, b) => rank(b[0]) - rank(a[0]) || a[1] - b[1]).map((x) => x[0]); // best fit first (learned tags count for up to 3 points either way), then newest
     const sorted = (items) => (fresh < 0.75 ? [...byFit(items.filter(hit)), ...byFit(items.filter((x) => !hit(x)))] : items);
     // Video first: an article or podcast is held back unless it is a seriously good fit (cfg.videoFirst, 7 of 10). The held-back
     // ones are only dealt once the category has no video left, so a category that is mostly reading does not go empty.
@@ -190,10 +228,14 @@ function buildDeck(seed, size = cfg.deckSize, reuse = false) {
       let live = first.filter((x) => x.items.length);
       if (!live.length) live = later.filter((x) => x.items.length);
       if (!live.length) break;
-      const share = live.map((x) => x.w * (hit(x.items[0]) ? hitBoost : 1) * recency(x.items[0]) * fit(x.items[0]) * (newSince(x.items[0]) ? 2.5 : 1) / (1 + x.taken));
+      // About one card in ten ignores what was learned and, where it can, is about something the phone knows nothing of yet,
+      // so the feed cannot close in on itself (cfg.explore; 0 switches it off).
+      const wild = rand() < (cfg.explore ?? 0.1) && learned;
+      const share = live.map((x) => x.w * (hit(x.items[0]) ? hitBoost : 1) * recency(x.items[0]) * fit(x.items[0]) * (wild ? 1 : like(x.items[0])) * (newSince(x.items[0]) ? 2.5 : 1) / (1 + x.taken));
       let r = rand() * share.reduce((a, b) => a + b, 0), k = 0;
       while (k < live.length - 1 && (r -= share[k]) > 0) k++;
-      out.push(live[k].items.shift()); live[k].taken++;
+      const [picked] = live[k].items.splice(wild ? Math.max(0, live[k].items.findIndex((x) => unknownTo(T, x.tags))) : 0, 1);
+      out.push(wild && unknownTo(T, picked.tags) ? { ...picked, wild: true } : picked); live[k].taken++;
     }
     if (reuse && out.length < q.n) { // a category has run out of new cards: top it up with the ones seen longest ago
       const have = new Set(out.map((it) => it.id));
@@ -268,6 +310,7 @@ function ensureDay() {
   const limit = Date.now() - 60 * 864e5; // forget what was shown more than 60 days ago
   for (const [id, d] of Object.entries(state.seen)) if (Date.parse(d) < limit) delete state.seen[id];
   for (const k of Object.keys(state.lean || {})) { state.lean[k] *= 0.97; if (Math.abs(state.lean[k]) < 0.05) delete state.lean[k]; }
+  state.taste = fade(state.taste); // what was learned from tags fades a little every day too
   for (const key of ['log', 'did', 'tally']) for (const d of Object.keys(state[key] || {})) if (Date.parse(d) < Date.now() - 35 * 864e5) delete state[key][d];
   const deck = extras(buildDeck(date), date, true, new Set());
   for (const it of deck) state.seen[it.id] = date;
@@ -572,8 +615,11 @@ function voteButtons(it) {
   const set = (v) => {
     const was = state.votes[it.id]?.v || 0;
     if (was === v) delete state.votes[it.id]; else { state.votes[it.id] = { v, s: it.sourceId, t: dayOf() }; buzz(); }
-    save(); paint();
-    ytVote(it, was, state.votes[it.id]?.v || 0);
+    const now = state.votes[it.id]?.v || 0;
+    if (was) signal(was > 0 ? 'up' : 'down', it, true); // a changed or withdrawn vote takes back what it taught
+    if (now) signal(now > 0 ? 'up' : 'down', it);
+    save(); paint(); retuneAhead(); syncSoon(60000);
+    ytVote(it, was, now);
   };
   paint();
   return [up, down];
@@ -581,9 +627,9 @@ function voteButtons(it) {
 const isSaved = (id) => state.saved.some((x) => x.id === id);
 function saveButton(it) {
   const b = iconBtn('save', 'Save for later', ICON.save, () => {
-    if (!isSaved(it.id)) { nudge(it.sourceId, 0.5); buzz(); }
+    if (!isSaved(it.id)) { nudge(it.sourceId, 0.5); signal('save', it); buzz(); } else signal('save', it, true);
     state.saved = isSaved(it.id) ? state.saved.filter((x) => x.id !== it.id) : [{ ...it, savedAt: new Date().toISOString() }, ...state.saved];
-    save(); paint(); paintSavedBtn();
+    save(); paint(); paintSavedBtn(); retuneAhead();
   });
   const paint = () => { const on = isSaved(it.id); b.classList.toggle('on', on); b.setAttribute('aria-pressed', on); };
   paint();
@@ -760,8 +806,8 @@ function openNote(it, after) {
     if (!text) return close();
     if (old) old.text = text;
     else {
-      state.notes = [{ id: Date.now().toString(36), item: { id: it.id, title: it.title, url: it.url, sourceId: it.sourceId, type: it.type }, text, at: new Date().toISOString(), step: 0 }, ...(state.notes || [])].slice(0, 400);
-      tally('note'); nudge(it.sourceId, 0.5);
+      state.notes = [{ id: Date.now().toString(36), item: { id: it.id, title: it.title, url: it.url, sourceId: it.sourceId, type: it.type, tags: tagsFor(it) }, text, at: new Date().toISOString(), step: 0 }, ...(state.notes || [])].slice(0, 400);
+      tally('note'); nudge(it.sourceId, 0.5); signal('note', it); retuneAhead();
     }
     save(); close(); buzz(20); toast(old ? 'Note updated' : 'Kept. It comes back to you tomorrow.'); after?.(); syncSoon();
     document.querySelectorAll('.icon.note').forEach((b) => b._paint?.());
@@ -785,7 +831,8 @@ function recallCard(it, i, n) {
   const body = h('div', {});
   const answer = (a) => {
     const nt = noteById(it.note); if (!nt) return;
-    if (a === 'done') { nt.done = dayOf(); tally('act'); } else if (a === 'drop') nt.dropped = dayOf(); else nt.step = (nt.step || 0) + 1;
+    if (a === 'done') { nt.done = dayOf(); tally('act'); signal('done', nt.item); retuneAhead(); } // the strongest signal there is: you used it
+    else if (a === 'drop') nt.dropped = dayOf(); else nt.step = (nt.step || 0) + 1;
     save(); paint(); syncSoon();
   };
   const paint = () => {
@@ -863,11 +910,12 @@ function card(it, i, n) {
   const toggle = () => el.classList.toggle('open');
   const cap = h('div', { class: 'cap' },
     h('div', { class: 'src' }, h('b', {}, it.via ? `${it.via}` : s.name), h('span', {}, [it.via && `in ${s.name}`, ago(it.published)].filter(Boolean).join('  ·  ')), !it.course && followPill(s.id)),
-    h('div', { class: 'meta' }, [catName(s.category), kind, newSince(it) && 'New'].filter(Boolean).join('  ·  ')),
+    h('div', { class: 'meta' }, [catName(s.category), kind, newSince(it) && 'New', it.wild && 'Something different'].filter(Boolean).join('  ·  ')),
     h('h2', {}, it.title),
     it.why && h('p', { class: 'why' }, it.why), // one line from the scorer on why this is in front of you
     it.type !== 'short' && it.excerpt && !(it.type === 'article' && it.points?.length) && h('p', { class: 'excerpt' }, it.excerpt),
     it.points?.length > 0 && h('ul', { class: 'points', 'data-label': 'From its description' }, it.points.map((p) => h('li', {}, p))),
+    tagsFor(it).length > 0 && h('p', { class: 'tags' }, tagsFor(it).join('  ·  ')), // what the phone learns from when you vote, save or note
     it.also?.length > 0 && h('p', { class: 'also' }, `Also covered by ${it.also.join(', ')}`),
     it.via && s.type === 'topic' && isVid && h('button', { class: 'lessbtn', onclick: () => {
       if (!isBlocked(it)) blocked().push(it.via);
@@ -877,14 +925,14 @@ function card(it, i, n) {
     it.type === 'podcast' && podcastPlayer(it),
     (it.course || it.type === 'article') && h('div', { class: 'more' },
       it.course && h('button', { class: 'pill on', onclick: (e) => lessonDone(it, e.currentTarget) }, 'Lesson done'),
-      it.type === 'article' && h('a', { class: 'pill go out', href: outHref(it), target: '_blank', rel: 'noopener noreferrer', onclick: () => { nudge(it.sourceId, 0.4); save(); } }, 'Read', arrow())));
+      it.type === 'article' && h('a', { class: 'pill go out', href: outHref(it), target: '_blank', rel: 'noopener noreferrer', onclick: () => openedOut(it) }, 'Read', arrow())));
   // The words show a few quiet lines. A tap on them opens the rest (description, takeaways, follow); a second tap folds it away.
   cap.onclick = (e) => { if (!e.target.closest('button, a, input')) toggle(); };
   const rail = h('div', { class: 'rail' },
     it.score != null && fitRing(it.score, toggle),
     ...voteButtons(it), noteButton(it), saveButton(it),
     iconBtn('share', 'Share link', ICON.share, () => share(it)),
-    it.type !== 'article' && h('a', { class: 'icon out', 'aria-label': `Open in ${outLabel(it)}`, href: outHref(it), target: '_blank', rel: 'noopener noreferrer', html: ICON.out, onclick: () => { nudge(it.sourceId, 0.4); save(); } }));
+    it.type !== 'article' && h('a', { class: 'icon out', 'aria-label': `Open in ${outLabel(it)}`, href: outHref(it), target: '_blank', rel: 'noopener noreferrer', html: ICON.out, onclick: () => openedOut(it) }));
   const el = h('section', { class: `card item card--${it.type}${it.course ? ' lesson' : ''}${media ? '' : ' card--bare'}`, 'data-i': i },
     behind && h('img', { class: 'bg', src: behind, alt: '', loading: 'lazy', referrerpolicy: 'no-referrer', onload: (e) => e.target.classList.add('in'), onerror: (e) => e.target.remove() }),
     h('div', { class: 'stage' }, media),
@@ -1197,8 +1245,8 @@ async function refreshDeck() { // the refresh button, or a pull down on the firs
   await checkBuild(true); // a newer version of the app reloads the page here
   const before = feed.generatedAt;
   feed = await getJSON('feed.json').catch(() => feed); // pick up anything the fetcher has added
+  gotFeed(); await soon(pullPrivate());
   refreshing = false; $('#refresh-btn').classList.remove('spin');
-  sources = feed.sources || []; cats = feed.categories || [];
   const d = state.day;
   d.rev = (d.rev || 0) + 1;
   const deck = extras(buildDeck(`${d.date}#${d.rev}`, cfg.deckSize, true), `${d.date}#${d.rev}`, true, new Set()); // repeats allowed where a category has run out
@@ -1455,6 +1503,127 @@ function backupBox() {
   queueMicrotask(paintBackup);
   return box;
 }
+// ---------- private ratings: once your computer keeps the fit scores in the private repository, the phone reads them from there ----------
+// Reading uses the same key as the backup. The preview copy may read too (it never writes). What was read is kept apart from
+// the saved state, so it is not copied back into the backup, and it is asked for again only when the file has changed.
+const PRIV_KEY = 'pitstop:priv';
+const readToken = () => localStorage.getItem(SYNC_KEY) || '';
+let priv = {}, privErr = '', privTried = 0;
+function loadPriv() { try { priv = JSON.parse(localStorage.getItem(PRIV_KEY)) || {}; } catch { priv = {}; } }
+const savePriv = () => { try { localStorage.setItem(PRIV_KEY, JSON.stringify(priv)); } catch { /* no room: it is read again next time */ } };
+async function rawFile(name, etag) { // 'same' when it has not changed, null when it is not there, else { data, etag }
+  const res = await fetch(`https://api.github.com/repos/${cfg.sync.repo}/contents/${name}`, { cache: 'no-store',
+    headers: { Authorization: `Bearer ${readToken()}`, Accept: 'application/vnd.github.raw+json', 'X-GitHub-Api-Version': '2022-11-28', ...(etag && { 'If-None-Match': etag }) } });
+  if (res.status === 304) return 'same';
+  if (res.status === 404) return null;
+  if (!res.ok) throw new Error(res.status === 401 ? 'GitHub refused the key' : res.status === 403 ? 'the key is not allowed to read it' : `GitHub answered ${res.status}`);
+  return { data: await res.json(), etag: res.headers.get('ETag') || '' };
+}
+const lines = (x, n, max) => (Array.isArray(x) ? x : []).filter((t) => typeof t === 'string').map((t) => tidy(t, max)).filter((t) => t.length > 3).slice(0, n);
+// Ratings from the private copy go onto items that have none (the published feed stops carrying them once they are private).
+function applyPrivate() {
+  const P = priv.items; if (!P) return 0;
+  let n = 0;
+  const put = (it) => {
+    const x = P[it.id]; if (!x || it.score != null) return;
+    it.score = x.s; n++;
+    if (x.w && x.s >= 5) it.why = x.w;
+    if (x.p?.length >= 2 && x.s >= 6) it.points = x.p;
+  };
+  (feed.items || []).forEach(put); (state?.day?.deck || []).forEach(put);
+  return n;
+}
+function gotFeed() { // a feed has just been loaded
+  sources = feed.sources || []; cats = feed.categories || [];
+  byId = new Map((feed.items || []).map((it) => [it.id, it]));
+  return applyPrivate();
+}
+async function pullPrivate() { // -> how many items gained a rating
+  if (!cfg.sync?.repo || !readToken() || Date.now() - privTried < 60000) return 0;
+  privTried = Date.now();
+  try {
+    const got = await rawFile('scores.json', priv.etag);
+    if (got && got !== 'same' && got.data?.v === 2 && got.data.items && typeof got.data.items === 'object') {
+      const items = {};
+      for (const [id, x] of Object.entries(got.data.items)) {
+        if (!x || !Number.isInteger(x.s) || x.s < 0 || x.s > 10) continue;
+        const w = typeof x.w === 'string' ? tidy(x.w, 120) : '', pts = lines(x.p, 3, 150);
+        items[id] = { s: x.s, ...(w.length > 12 && { w }), ...(pts.length && { p: pts }) };
+      }
+      priv = { ...priv, etag: got.etag, items };
+    }
+    if (got) { // the phone can read the private copy: say so in the backup, which is what lets your computer take the ratings off the public feed
+      const stale = Date.now() - Date.parse(state.priv || 0) > 12 * 36e5;
+      priv.at = Date.now(); state.priv = new Date().toISOString(); save();
+      if (stale) syncSoon(5000);
+    }
+    const prof = await rawFile('profile.json', priv.petag);
+    if (prof && prof !== 'same' && prof.data && typeof prof.data === 'object') {
+      const d = prof.data;
+      priv = { ...priv, petag: prof.etag, profile: { madeAt: tidy(d.madeAt, 30), summary: tidy(d.summary, 280), likes: lines(d.likes, 8, 120), avoids: lines(d.avoids, 8, 120), formats: lines(d.formats, 4, 80) } };
+    }
+    privErr = ''; savePriv();
+    return applyPrivate();
+  } catch (e) { privErr = e.message; return 0; }
+}
+const soon = (promise, ms = 2500) => Promise.race([promise, new Promise((r) => setTimeout(r, ms))]); // wait for it, but not for long
+
+// ---------- Settings: tell it in words, and see what it has learned ----------
+function rulesBox() {
+  const box = h('div', { class: 'topic-box' });
+  const input = h('input', { type: 'text', maxlength: 200, placeholder: 'e.g. Less crypto, more hands-on joinery', 'aria-label': 'Tell Pit Stop what you want more or less of', enterkeyhint: 'done' });
+  const rules = () => (Array.isArray(state.rules) ? state.rules : (state.rules = []));
+  const add = () => {
+    const t = tidy(input.value, 200);
+    if (t.length < 4 || rules().some((r) => r.text.toLowerCase() === t.toLowerCase())) return;
+    state.rules = [{ text: t, at: new Date().toISOString() }, ...rules()].slice(0, 10); input.value = ''; save(); syncSoon(2000); paint();
+  };
+  input.onkeydown = (e) => { if (e.key === 'Enter') add(); };
+  const paint = () => box.replaceChildren(...[
+    rules().length < 10 && h('div', { class: 'topic-add' }, input, h('button', { class: 'pill', onclick: add }, 'Add')),
+    ...rules().map((r) => h('div', { class: 'goal' }, h('div', { class: 'goal-top', style: 'margin:0;font-weight:400' }, h('span', {}, r.text),
+      h('button', { class: 'lessbtn', style: 'margin:0;flex:none', 'aria-label': `Remove: ${r.text}`, onclick: () => { state.rules = rules().filter((x) => x !== r); save(); syncSoon(2000); paint(); } }, 'Remove')))),
+    h('p', { class: 'note', style: 'margin-top:12px' }, PREVIEW ? 'In the preview copy these stay on this phone: backup is off here, so the scorer never sees them.'
+      : syncOn() ? 'Your computer reads these from the private backup the next time it scores the feed (every three hours while it is on) and rates items by them. They are kept on this phone and in your private backup, nowhere else.'
+        : 'Kept on this phone. To reach the scorer on your computer they need Backup turned on, under Backup and accounts.'),
+  ].filter(Boolean));
+  paint();
+  return box;
+}
+function tasteBox() {
+  const box = h('div', {});
+  const paint = () => {
+    const all = Object.entries(state.taste || {}).sort((a, b) => b[1] - a[1]);
+    const up = all.filter(([, w]) => w >= 0.4).slice(0, 16), down = all.filter(([, w]) => w <= -0.4).reverse().slice(0, 16);
+    const chip = ([t]) => h('button', { class: 'chip', 'aria-label': `Remove ${t}`, onclick: () => { delete state.taste[t]; save(); paint(); } }, t, h('span', { 'aria-hidden': 'true', style: 'color:var(--dim)' }, '×'));
+    box.replaceChildren(...[
+      !up.length && !down.length && h('p', { class: 'note' }, 'Nothing yet. Each scored card carries a few tags, shown when you open it. Vote, save, write a note or answer "Done it" and the phone leans toward those tags, or away from them. Watching counts a little; using counts a lot.'),
+      up.length > 0 && h('div', { class: 'meta', style: 'margin-top:14px' }, 'More of'),
+      up.length > 0 && h('div', { class: 'chips' }, up.map(chip)),
+      down.length > 0 && h('div', { class: 'meta', style: 'margin-top:14px' }, 'Less of'),
+      down.length > 0 && h('div', { class: 'chips' }, down.map(chip)),
+      (up.length > 0 || down.length > 0) && h('p', { class: 'note', style: 'margin-top:12px' }, 'Learned on this phone from what you do with cards. It reorders the cards you have not reached yet, fades a little every day, and about one card in ten ignores it. Tap a tag to remove it.'),
+      all.length > 0 && h('button', { class: 'pill', style: 'margin-top:12px', onclick: () => { if (!confirm('Forget everything this phone has learned from your votes, saves and notes?')) return; state.taste = {}; state.sig = []; save(); syncSoon(2000); paint(); } }, 'Forget all of it'),
+    ].filter(Boolean));
+  };
+  paint();
+  return box;
+}
+function profileBox() {
+  const p = priv.profile, list = (title, items) => items?.length > 0 && [h('div', { class: 'meta', style: 'margin-top:14px' }, title), h('ul', { class: 'points plain' }, items.map((x) => h('li', {}, x)))];
+  if (!p || !(p.likes?.length || p.avoids?.length)) {
+    return h('p', { class: 'note' }, readToken()
+      ? 'None yet. Every few days your computer reads the private backup and has Claude write a short profile of what you actually use. It needs about eight votes, notes or saves to go on. The scorer then rates new items by it.'
+      : 'Turn on Backup (under Backup and accounts) and every few days your computer has Claude write a short profile of what you actually use, kept in your private backup. The scorer then rates new items by it.');
+  }
+  return h('div', {}, ...[
+    p.summary && h('p', { style: 'line-height:1.5' }, p.summary),
+    list('Leans toward', p.likes), list('Leans away from', p.avoids), list('Kinds of piece that work', p.formats),
+    h('p', { class: 'note', style: 'margin-top:12px' }, `Written ${ago(p.madeAt)} on your computer, from your private backup. Wrong? Say so under Tell Pit Stop: your own words outrank this.`),
+  ].flat().filter(Boolean));
+}
+const privLine = () => (!readToken() ? '' : privErr ? `The private fit scores could not be read: ${privErr}.` : priv.at ? `Fit scores last checked in your private backup ${ago(new Date(priv.at).toISOString())}.` : '');
+
 function freshRow() {
   const r = h('input', { type: 'range', min: 0, max: 100, step: 25, value: Math.round((state.fresh ?? 0.5) * 100), 'aria-label': 'Feed order: most relevant to most recent' });
   const label = h('span');
@@ -1491,7 +1660,7 @@ function topicBox() {
   paint();
   return box;
 }
-function renderSettings(open) { // open: the group to show unfolded ('you', 'progress', 'feed', 'sources', 'accounts', 'limits')
+function renderSettings(open) { // open: the group to show unfolded ('you', 'learn', 'progress', 'feed', 'sources', 'accounts', 'limits')
   stopFeedMedia();
   const el = $('#settings');
   const snapshot = () => JSON.stringify([state.mix, [...state.unfollowed].sort(), state.fresh ?? 0.5]);
@@ -1536,6 +1705,15 @@ function renderSettings(open) { // open: the group to show unfolded ('you', 'pro
       taste && h('h3', {}, 'Old you'),
       taste && h('button', { class: 'link-row', onclick: () => { el.hidden = true; renderStory(); } },
         h('span', {}, 'Your Instagram, distilled', h('small', {}, `${num(taste.likes)} likes and ${num(taste.saves)} saves, imported ${ago(taste.generatedAt)}`)), h('span', { class: 'chev', html: ICON.chev }))),
+    group('learn', 'What it has learned', `${(state.rules || []).length ? `${state.rules.length} in your words · ` : ''}${Object.keys(state.taste || {}).length} tags`,
+      h('h3', {}, 'Tell Pit Stop'),
+      h('p', { class: 'note' }, 'Say what you want more or less of, in plain words. One thing per line, up to ten.'),
+      rulesBox(),
+      h('h3', {}, 'From what you do'),
+      tasteBox(),
+      h('h3', {}, 'From what you use'),
+      profileBox(),
+      privLine() && h('p', { class: 'note', style: 'margin-top:14px' }, privLine())),
     group('progress', 'Progress', `${nNotes} ${nNotes === 1 ? 'note' : 'notes'}${state.reviewData?.id ? ' · review of ' + tidy(state.reviewData.id, 12) : ''}`,
       h('h3', {}, 'Your week'),
       weekBox(),
@@ -1608,7 +1786,7 @@ let searchWatcher, canPin = null;
 function closeSearch() { searchWatcher?.disconnect(); $('#search').hidden = true; $('#search').replaceChildren(); }
 async function reloadFeed() {
   feed = await getJSON('feed.json').catch(() => feed);
-  sources = feed.sources || []; cats = feed.categories || [];
+  gotFeed();
   for (const c of cats) if (!(c.id in state.mix)) state.mix[c.id] = cfg.defaultMix[c.id] ?? 0;
   save();
 }
@@ -1773,6 +1951,7 @@ async function boot() {
   taste = await get('taste.json').catch(() => null);
   if (taste) { taste.mixFromLikes = remapMix(taste.mixFromLikes); taste.mixFromSaves = remapMix(taste.mixFromSaves); }
   load();
+  loadPriv(); gotFeed(); // ratings read from the private backup last time go straight onto the items
   if (state.oldMix) state.oldMix = remapMix(state.oldMix);
   const cameBack = newVisit();
   for (const c of cats) if (!(c.id in state.mix)) state.mix[c.id] = cfg.defaultMix[c.id] ?? 0; // categories added since the mix was saved
@@ -1782,8 +1961,10 @@ async function boot() {
     state.timerLeft = cfg.timerLeft.id;
   }
   startDay();
+  const hadPrivate = !!priv.items, fresh = pullPrivate(); // newer private ratings, if the backup key is on this phone
   if (state.mixReset) { delete state.mixReset; save(); rebuildUnseen(); }
-  else if (cameBack) rebuildUnseen(); // lead with what is new since last time
+  else if (cameBack) soon(fresh).then(() => rebuildUnseen()); // lead with what is new since last time
+  else fresh.then((n) => { if (n && !hadPrivate) rebuildUnseen(); }); // the first private read: deal the rest of today with the ratings in
   if (taste && !locked && state.tasteSeen !== taste.generatedAt) renderStory(); // shown once per import
   setInterval(tick, 1000);
   if (ytOn()) { loadGis().catch(() => {}); ytKeep(); }
@@ -1798,7 +1979,8 @@ async function boot() {
     if (document.visibilityState !== 'visible' && state.sync?.dirty) { clearTimeout(syncTimer); backup(); } // leaving with something not yet backed up: try now
     if (document.visibilityState === 'visible') {
       checkBuild(); ytKeep(); syncDue();
-      if (!locked && newVisit()) reloadFeed().then(() => { if ($('#settings').hidden && $('#search').hidden) rebuildUnseen(); });
+      if (!locked && newVisit()) reloadFeed().then(() => soon(pullPrivate())).then(() => { if ($('#settings').hidden && $('#search').hidden) rebuildUnseen(); });
+      else pullPrivate();
     }
   });
   if (sessionStorage.getItem('pitstop:reloaded') === BUILD && !sessionStorage.getItem('pitstop:told')) { sessionStorage.setItem('pitstop:told', BUILD); toast('Pit Stop updated'); }

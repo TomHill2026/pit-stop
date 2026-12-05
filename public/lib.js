@@ -81,3 +81,41 @@ export function weakSources(items, sources, lean = {}, votes = {}) {
   }
   return out.sort((a, b) => a.rank - b.rank);
 }
+
+// ---------- learning from what you do with a card ----------
+// Every scored item carries a few tags: the kind of piece first, then what it is about. Each thing you do with a card moves
+// the weight of its tags a little. Using something (acting on a note, writing one, an upvote) counts far more than watching it.
+export const SIGNAL = { done: 2, note: 1.5, up: 1, save: 0.75, open: 0.5, watch: 0.3, skip: -0.15, down: -1 };
+export const tagOk = (t) => typeof t === 'string' && /^[a-z0-9][a-z0-9 &+-]{1,23}$/.test(t);
+export const tagsIn = (x) => (Array.isArray(x) ? x : []).filter(tagOk).slice(0, 4);
+// A new set of weights after one signal. The first tag (the kind of piece) moves half as far as the subjects. Kept within +/-3.
+export function learnTags(taste, tags, by) {
+  const out = { ...(taste || {}) };
+  tagsIn(tags).forEach((t, k) => {
+    const w = Math.max(-3, Math.min(3, (out[t] || 0) + by * (k === 0 ? 0.5 : 1)));
+    if (Math.abs(w) < 0.05) delete out[t]; else out[t] = Math.round(w * 100) / 100;
+  });
+  return out;
+}
+// How far an item's tags lift it (or push it down), -3 to 3. Nothing known about its tags: 0.
+export function liftOf(taste, tags) {
+  const list = tagsIn(tags);
+  if (!taste || !list.length) return 0;
+  const sum = list.reduce((a, t) => a + (Number(taste[t]) || 0), 0);
+  return Math.max(-3, Math.min(3, sum / Math.sqrt(list.length)));
+}
+// The same as a multiplier on how likely a card is to be dealt next: a quarter to four times.
+export const tasteOf = (taste, tags) => 2 ** (liftOf(taste, tags) / 1.5);
+// True when an item has subjects and the phone knows nothing about any of them yet: a candidate for "something different".
+export const unknownTo = (taste, tags) => { const subjects = tagsIn(tags).slice(1); return subjects.length > 0 && !subjects.some((t) => taste && t in taste); };
+// What was learned fades a little every day, so an old habit does not rule the feed for ever.
+export function fade(taste, by = 0.985) {
+  const out = {};
+  for (const [t, w] of Object.entries(taste || {})) { const v = Math.round(w * by * 100) / 100; if (tagOk(t) && Math.abs(v) >= 0.05) out[t] = v; }
+  return out;
+}
+// The cards not reached yet, reordered after a signal: a card moves up to `reach` places forward per point of lift, or back.
+// Cards without tags (lessons, "do" cards, your notes) keep their place in the queue.
+export function retune(list, taste, reach = 3, tagsOf = (it) => it.tags) {
+  return list.map((it, k) => [it, k - reach * liftOf(taste, tagsOf(it)), k]).sort((a, b) => a[1] - b[1] || a[2] - b[2]).map((x) => x[0]);
+}

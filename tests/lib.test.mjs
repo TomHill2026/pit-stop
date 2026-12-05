@@ -1,7 +1,7 @@
 // Checks on the card dealer's building blocks and the backup format (public/lib.js).
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { rng, shuffle, weightOf, fitOf, quotas, spaceOut, tidy, recallDue, pack, unpack, weakSources } from '../public/lib.js';
+import { rng, shuffle, weightOf, fitOf, quotas, spaceOut, tidy, recallDue, pack, unpack, weakSources, SIGNAL, learnTags, liftOf, tasteOf, unknownTo, fade, retune } from '../public/lib.js';
 
 test('the same seed always deals the same order', () => {
   const a = shuffle([1, 2, 3, 4, 5, 6, 7, 8], rng('2026-12-05')), b = shuffle([1, 2, 3, 4, 5, 6, 7, 8], rng('2026-12-05')), c = shuffle([1, 2, 3, 4, 5, 6, 7, 8], rng('2026-12-06'));
@@ -52,4 +52,29 @@ test('weakSources lists low scorers and skipped ones, but never one you like', (
   const sources = ['low', 'liked', 'few', 'skipped', 'fine'].map((id) => ({ id, name: id, category: 'c', type: 'youtube' }));
   const weak = weakSources(items, sources, { skipped: -1.5 }, { liked: 2 });
   assert.deepEqual(weak.map((w) => w.id).sort(), ['low', 'skipped']);
+});
+
+test('what you do with a card moves the weight of its tags, within limits', () => {
+  let t = learnTags({}, ['how-to', 'pricing', 'client work'], SIGNAL.up);
+  assert.deepEqual(t, { 'how-to': 0.5, pricing: 1, 'client work': 1 }); // the kind of piece moves half as far
+  t = learnTags(t, ['how-to', 'pricing', 'client work'], -SIGNAL.up);
+  assert.deepEqual(t, {}); // taking the vote back undoes it
+  for (let k = 0; k < 10; k++) t = learnTags(t, ['news', 'football'], SIGNAL.down);
+  assert.equal(t.football, -3); assert.equal(t.news, -3);
+  assert.deepEqual(learnTags({}, ['Bad Tag', '<b>', 7], 1), {}); // not tags: nothing learned
+  assert.ok(SIGNAL.done > SIGNAL.note && SIGNAL.note > SIGNAL.up && SIGNAL.up > SIGNAL.watch); // doing beats watching
+});
+test('learned tags lift and lower cards, and fade with time', () => {
+  const taste = { pricing: 2, football: -2 };
+  assert.equal(liftOf(taste, ['news', 'tax']), 0); assert.equal(liftOf(null, ['news']), 0); assert.equal(liftOf(taste, undefined), 0);
+  assert.ok(liftOf(taste, ['how-to', 'pricing']) > 1); assert.ok(liftOf(taste, ['news', 'football']) < -1);
+  assert.ok(tasteOf(taste, ['how-to', 'pricing']) > 1.5); assert.ok(tasteOf(taste, ['news', 'football']) < 0.7); assert.equal(tasteOf(taste, []), 1);
+  assert.ok(tasteOf({ a1: 3, b1: 3, c1: 3 }, ['a1', 'b1', 'c1']) <= 4);
+  assert.equal(unknownTo(taste, ['news', 'tax']), true); assert.equal(unknownTo(taste, ['news', 'pricing']), false); assert.equal(unknownTo(taste, ['news']), false);
+  assert.deepEqual(fade({ pricing: 2, tiny: 0.05, 'BAD!': 3 }, 0.5), { pricing: 1 });
+});
+test('retune moves liked subjects forward and disliked ones back, leaving untagged cards in the queue', () => {
+  const deck = [{ id: 'a', tags: ['news', 'football'] }, { id: 'do' }, { id: 'b', tags: ['news', 'tax'] }, { id: 'c', tags: ['how-to', 'pricing'] }, { id: 'd' }];
+  assert.deepEqual(retune(deck, { pricing: 2, football: -2 }).map((x) => x.id), ['c', 'do', 'b', 'd', 'a']);
+  assert.deepEqual(retune(deck, {}).map((x) => x.id), ['a', 'do', 'b', 'c', 'd']);
 });
