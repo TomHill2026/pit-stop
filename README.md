@@ -19,7 +19,12 @@ Node lives at `~/.local/node/bin/node` on this laptop. Add it to your PATH or us
 | `scripts/fetch.mjs` | Fetcher. Failed feeds are logged to `fetch.log` and keep their last good items. |
 | `public/config.json` | Starting daily limit (`allowanceMinutes`, 180), default category mix, and `endless` (true = keep scrolling, cards arrive in batches of `deckSize`; false = a fixed deck of `deckSize` cards a day). `"testMode": true` adds a "Reset timer" button in Settings. |
 | `scripts/score.mjs` | Optional scorer, run on your own computer: asks Claude how well each new item fits your goals. See "Fit scores". |
+| `scripts/review.mjs` | Optional weekly review, run on your own computer after the scorer. See "Weekly review". |
 | `public/feed.json` | Fetcher output. The app reads only this. |
+| `public/details.json` | Longer text for the scorer (goal categories only). The app never downloads it. |
+| `public/lib.js` | Small pure helpers the app shares with its tests: dealing, the backup format, when a note is due back. |
+| `tests/` | Checks run with `node --test`, and by GitHub before every publish. |
+| `topics.local.json` | Your search topics. Git-ignored; GitHub gets them from the `PITSTOP_TOPICS` secret. |
 | `public/` | The whole app. Deploy this folder as static files. |
 
 ## Adding a source
@@ -51,7 +56,11 @@ In test mode, Settings → Limits also has a "Reset timer" button.
 
 ## Published site
 
-Live at https://tomhill2026.github.io/pit-stop/ from the public repository `TomHill2026/pit-stop`. `.github/workflows/publish.yml` runs every 15 minutes (and on every push; GitHub can start scheduled runs a few minutes late): it fetches all sources on GitHub's servers and publishes `public/`. `feed.json` is not stored in the repository; each run starts from the feed that is live.
+Live at https://tomhill2026.github.io/pit-stop/ from the public repository `TomHill2026/pit-stop`. `.github/workflows/publish.yml` runs every 15 minutes and on every push: it checks the code (`node --check`, `node --test`), fetches all sources on GitHub's servers and publishes `public/`. `feed.json` is not stored in the repository; each run starts from the feed that is live.
+
+**The 15-minute clock.** GitHub's own schedule has never fired for this repository, so `.github/workflows/tick.yml` keeps time instead. Its one job belongs to an environment called `tick` that has a 15-minute wait timer (repository Settings → Environments). The job waits in GitHub's queue for those 15 minutes, using no machine, then starts the next refresh and the next tick. Every publish checks that a tick is waiting and starts one if not, so a broken chain mends itself at the next push or refresh. If the wait timer is ever removed, the tick notices it did not wait and stops, so it cannot spin.
+
+**Preview address.** A branch called `next` is published as well, at https://tomhill2026.github.io/pit-stop/next/, with the same feed. The preview keeps its own saved state on the phone (copied from the real app the first time it opens) and never writes to the backup, so a change can be tried there first: push it to `next`, wait for the next refresh (or run the workflow by hand), look, then merge `next` into `main`.
 
 To change the published app, edit files here, then commit and push. Each publish stamps `index.html` and `version.json` with the commit id; an open app compares the two when it comes back on screen (at most every five minutes) and on refresh, and reloads itself once when a newer version is out. `public/taste.json`, `instagram-rules.json` and `fetch.log` are git-ignored and never uploaded; the Insta slider online uses `instaMix` in `public/config.json`. Pinning topics from inside the app does not work on the published site: add the topic line to `sources.json` and push. GitHub pauses the hourly schedule after 60 days without a push.
 
@@ -72,7 +81,13 @@ The magnifier opens search. It looks through what is already in `feed.json` and 
 Any search has one button: **Add** (or **Remove**). Settings → Your topics lists everything added, with how many cards each has in the feed, and has its own Add box.
 
 - Adding saves the phrase on the device. Cards whose title or excerpt contain every word of it move to the front of their source, and that source is four times as likely to be drawn next.
-- On the laptop (`scripts/serve.mjs`), adding from search also writes a `"type": "topic"` source to `sources.json`, which pulls news on that phrase from a news-search feed (Bing News, falling back to Google News) with every fetch. On the published site that step is not available: add the line to `sources.json` and push.
+- A topic source pulls news on its phrase from a news-search feed (Bing News, falling back to Google News) with every fetch. Topics say a lot about what you are working on, so they are not in `sources.json`: they live in `topics.local.json` (git-ignored), one per line in the shape below. On the laptop (`scripts/serve.mjs`), adding from search writes to that file. To make the published feed follow, send the file to GitHub as a secret:
+
+```bash
+gh secret set PITSTOP_TOPICS --repo TomHill2026/pit-stop < topics.local.json
+```
+
+  The phrases are then out of the repository, but not hidden: the published `feed.json` still names each topic, because the app shows it on the card. (They are also still in the repository's history from before the move.)
 
 ```json
 {"id": "topic-functional-mobility", "name": "Functional mobility", "category": "topics", "type": "topic", "query": "functional mobility"}
@@ -129,7 +144,7 @@ The second slider blends two mixes: at "New you" you get the Daily mix from Sett
 
 ## Autoplay and sound
 
-Videos start by themselves about half a second after a card settles on screen, and stop when you swipe away. Sound is off every time the app opens. Tap a video near its edges to turn sound on; it stays on for the rest of that visit, and another tap there mutes it again. Tap the middle of a video to pause it, and tap anywhere on it to carry on. Press and hold a video to pause it until you let go. A web page cannot read the phone's silent switch or volume buttons, so those do not change anything. The in-card player has no scrubber; "YouTube ↗" opens the full player. The player is cropped a little above and below so YouTube's title bar and buttons stay out of view and only the picture shows; the title is on the card underneath. Shorts fill the whole card: one line of text sits at the bottom left (source and title) and the buttons run down the right edge. Tap that line to open the full title, category and Following button; tap again to fold it away. Podcasts still need a tap. With `"youtubeAccount": true` in `public/config.json` videos play through youtube.com, so someone signed in to YouTube in the same browser gets their Premium benefits and the watch is added to their YouTube history; set it to `false` for the no-cookie player. Set `"autoplay": false` in `public/config.json` to go back to tap-to-play.
+Videos start by themselves about half a second after a card settles on screen, and stop when you swipe away. Sound is off every time the app opens. Tap a video near its edges to turn sound on; it stays on for the rest of that visit, and another tap there mutes it again. Tap the middle of a video to pause it, and tap anywhere on it to carry on. Press and hold a video to pause it until you let go. A web page cannot read the phone's silent switch or volume buttons, so those do not change anything. The in-card player has no scrubber; "YouTube ↗" opens the full player. The player is cropped a little above and below so YouTube's title bar and buttons stay out of view and only the picture shows; the title is on the card underneath. Shorts fill the whole card: one line of text sits at the bottom left (source and title) and the buttons run down the right edge. Tap that line to open the full title, category and Following button; tap again to fold it away. A full-length video is kept as quiet: the picture runs edge to edge, with the title, the channel and (when it has one) the "Why" line under it; tap the words to open its description, takeaways and Following button. Podcasts still need a tap. With `"youtubeAccount": true` in `public/config.json` videos play through youtube.com, so someone signed in to YouTube in the same browser gets their Premium benefits and the watch is added to their YouTube history; set it to `false` for the no-cookie player. Set `"autoplay": false` in `public/config.json` to go back to tap-to-play.
 
 ## YouTube likes
 
@@ -158,7 +173,9 @@ At 25%, 50%, 75%, 90% and 95% of the day's limit, Clips (a paperclip in a fedora
 
 ## Keeping the feed sharp
 
-**Fit scores.** `scripts/score.mjs` reads the published feed and asks Claude to rate each new item from 0 to 10 against your goals. It uses the Claude Code sign-in on your computer (`claude -p`, the small Haiku model, every tool switched off), so there is no API key and no extra bill. Your goals are read from `focus.json` next to the script, or from `my-profile.json`; they stay on your computer. Only the numbers are uploaded, to a `scores` branch of the repository (`scores.json`), and the publish workflow copies them onto the items. In the app a card shows "Fit 7/10"; inside each category the better fits are drawn more often and come first, and items rated 0 or 1 (clickbait, sales pitches, link roundups) are left out. Only the "New you" categories are scored. Comedy, sport and the rest are not judged. `node scripts/score.mjs --dry` scores a sample of 40 and prints it without uploading. Feed text is treated as untrusted: the model cannot use tools and only lines of the form `number: rating` are read from its answer.
+**Fit scores, and why.** `scripts/score.mjs` reads the published feed and asks Claude to rate each new item from 0 to 10 against your goals. A rating of 5 or more comes with one line on what you would get from it, shown on the card after "Why". It uses the Claude Code sign-in on your computer (`claude -p`, the small Haiku model, every tool switched off), so there is no API key and no extra bill. Your goals are read from `focus.json` next to the script, or from `my-profile.json`, plus what you set under "This month" in the app if the phone backs up (see "Backup"); they stay private. Only the ratings and the short lines about public items are uploaded, to a branch called `scores`, and the fetcher copies them onto the items (cleaned again: one line, no links). Cards rated 0 or 1 are left out; the rest are drawn more or less often by their rating. Only the "New you" categories are scored. `node scripts/score.mjs --dry` rates a small sample and prints it.
+
+**Takeaways.** For items rated 6 or more, the scorer also writes up to three takeaways, shown when you open the card under "From its description". They are drawn from the item's own description or article text (`public/details.json`), not from the video: YouTube does not let anyone but a video's owner download its captions, so there is no transcript to read. Where a description is only promotion and links, no takeaways are written.
 
 **Video first.** Videos and Shorts are dealt first in every category. An article or podcast only comes up alongside them when its fit score is 7 or more; the rest wait until a category has no video left to show, so a category that is mostly reading (The world, for example) never goes empty. Change the bar with `"videoFirst"` in `public/config.json` (0 switches it off).
 
@@ -174,7 +191,29 @@ At 25%, 50%, 75%, 90% and 95% of the day's limit, Clips (a paperclip in a fedora
 
 **"Do" cards.** About one card in fifteen is not something to watch: it names a small action (move, sit still, send the message you are putting off) or one of your focus areas, with a timer of 2 to 20 minutes. While the timer runs your daily limit stands still. Change how often with `"doEvery"` in `public/config.json` (0 turns them off).
 
-**Your week.** Settings > Your week compares where the last seven days of time went, by category, with the share you set in Daily mix, and counts course time and finished "do" cards. It is kept on the phone only.
+**Worth dropping, worth adding.** Settings → Sources lists followed sources that are not earning their place (an average fit under 2.6 over eight or more scored items, or you keep flicking past them), each with Unfollow. When the weekly review finds a channel your topics keep turning up that scores 6 or more on average, it is listed under "Worth adding"; tapping Add asks your computer to put it in `sources.json` at its next run. Only a channel the feed itself found can be added, under the name the feed has for it.
+
+## From watching to doing
+
+**Notes.** The pencil on any card opens one line: what will you use from this? After a card with a fit of 6 or more has held you for 20 seconds, Pit Stop offers the same (at most every four minutes; change the bar with `"noteAt"`).
+
+**Recall.** Each note comes back as a card a day, a week and a month after you wrote it, asking whether you have used it: Done it, Not yet, or Drop it. Up to two come back in any new set of cards. Settings → Progress lists every note.
+
+**Apply.** Half of the "do" cards are apply cards: when one comes up it ties itself to the best thing you properly watched in the last 45 minutes (fit 5 or more, `"applyAt"`) and asks for a few minutes using it. The other "do" cards ask for ten minutes on what you set under "This month".
+
+**This month.** Settings → You: under each goal, the one project or question you are on this month. Goals can be added and removed there. A month after you last saved, a check-in card asks you to set them again. With backup on, the scorer rates new items against them too.
+
+**The scoreboard.** Settings → Progress → Your week leads with time spent doing ("do" timers) against time spent watching, and what got finished: actions, notes, lessons. Below it, where the watching went against the mix you set.
+
+**Weekly review.** `scripts/review.mjs` runs on your computer after the scorer. Once a week it reads the phone's backup, has Claude compare the week with your goals, and leaves a short review in the private repository: what happened, one change to the mix (five or ten points from one category to another), and one thing to try. The phone shows it as the first card and under Settings → Progress; the change is only made if you tap "Apply the change". `node scripts/review.mjs --dry` prints what it would write; `--force` writes one now.
+
+## Backup
+
+Settings → Backup and accounts. The phone keeps a private copy of its saved state (votes, notes, goals, settings, what you have already been shown) in a private GitHub repository of yours, named in `"sync"` in `public/config.json`. It needs a fine-grained access token that can read and write the contents of that one repository and nothing else; the screen lists the steps. The token stays on the phone, apart from everything else, and is never part of the backup. The app backs up by itself a few times a day while in use, and after notes and goals change. "Restore" replaces what is on the phone with the backup; time already used today is kept, so a restore is not a fresh allowance. On a new phone, pasting the token finds the existing backup and offers to restore it.
+
+## Settings
+
+Six groups, folded until tapped: You (this month's goals, the profile), Progress (the week, the review, notes), Feed (order, mix, topics, courses, hidden channels), Sources, Backup and accounts, Limits.
 
 ## Categories
 

@@ -18,10 +18,11 @@ const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '
 
 const json = (res, code, body) => res.writeHead(code, { 'content-type': 'application/json', 'cache-control': 'no-store' }).end(JSON.stringify(body));
 const slug = (s) => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
-async function saveSources(data) { // same one-line-per-entry layout the file is kept in
-  const line = (x) => '    ' + JSON.stringify(x);
-  await writeFile(SOURCES, `{\n  "_help": ${JSON.stringify(data._help)},\n  "categories": [\n${data.categories.map(line).join(',\n')}\n  ],\n  "sources": [\n${data.sources.map(line).join(',\n')}\n  ]\n}\n`);
-}
+// Topics live in topics.local.json (git-ignored), not in the public source list. After changing them here, send the file to
+// GitHub so the published feed follows:  gh secret set PITSTOP_TOPICS --repo <owner>/<repo> < topics.local.json
+const TOPICS = path.join(ROOT, 'topics.local.json');
+const readTopics = async () => { try { const j = JSON.parse(await readFile(TOPICS, 'utf8')); return Array.isArray(j) ? j : []; } catch { return []; } };
+const saveTopics = (list) => writeFile(TOPICS, '[\n' + list.map((x) => '  ' + JSON.stringify(x)).join(',\n') + '\n]\n');
 let busy = Promise.resolve(); // one change at a time
 async function api(req, res, url) {
   if (LAN) return json(res, 403, { error: 'The topics API is off when the server is shared on the network.' });
@@ -29,25 +30,20 @@ async function api(req, res, url) {
   const origin = req.headers.origin;
   if (origin && !/^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin)) return json(res, 403, { error: 'Wrong origin.' });
   const run = async () => {
-    const data = JSON.parse(await readFile(SOURCES, 'utf8'));
+    const topics = await readTopics();
     if (req.method === 'POST') {
       let body = ''; for await (const chunk of req) { body += chunk; if (body.length > 2000) throw new Error('Too long.'); }
       const query = String(JSON.parse(body || '{}').query || '').replace(/\s+/g, ' ').trim().slice(0, 80);
       if (query.length < 2) return json(res, 400, { error: 'Type a topic first.' });
       const id = 'topic-' + slug(query);
-      if (!data.sources.some((s) => s.id === id)) {
-        data.sources.push({ id, name: query, category: 'topics', type: 'topic', query });
-        await saveSources(data);
-      }
+      if (!topics.some((s) => s.id === id)) await saveTopics([...topics, { id, name: query, category: 'topics', type: 'topic', query }]);
       await fetchFeeds(id);
       return json(res, 200, { ok: true, id });
     }
     if (req.method === 'DELETE') {
       const id = url.searchParams.get('id') || '';
-      const before = data.sources.length;
-      data.sources = data.sources.filter((s) => !(s.id === id && s.type === 'topic'));
-      if (data.sources.length === before) return json(res, 404, { error: 'No such topic.' });
-      await saveSources(data);
+      if (!topics.some((s) => s.id === id)) return json(res, 404, { error: 'No such topic.' });
+      await saveTopics(topics.filter((s) => s.id !== id));
       await fetchFeeds('__none__'); // rewrite feed.json without it; nothing is fetched
       return json(res, 200, { ok: true });
     }

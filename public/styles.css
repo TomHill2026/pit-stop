@@ -325,3 +325,68 @@ html, body, #feed { overscroll-behavior-y: contain; } /* our own pull-to-refresh
 #feed .card--short.open .meta { font-size: 12px; }
 #feed .card--short.open .foot > .pill { display: inline-flex; }
 #feed .card--short.open h2 { margin-top: 8px; font-size: 19px; font-weight: 700; line-height: 1.2; letter-spacing: -0.02em; -webkit-line-clamp: 4; color: #fff; }
+
+/* ---------- notes: the pencil on a card, the sheet you write in, and the card that brings a note back ---------- */
+.actions .icon { width: 40px; }
+.icon.note.on { color: var(--accent); }
+#ask { position: absolute; z-index: 30; left: 50%; top: calc(var(--bar-base) + env(safe-area-inset-top) + var(--top) + 2px); transform: translate(-50%, -8px); padding: 9px 16px; border-radius: 18px; background: #f5f5f7; color: #000; font-size: 14px; font-weight: 600; white-space: nowrap; opacity: 0; pointer-events: none; transition: opacity 0.2s, transform 0.2s; box-shadow: 0 8px 26px rgba(0, 0, 0, 0.5); }
+#ask.show { opacity: 1; transform: translate(-50%, 0); pointer-events: auto; }
+#sheet { position: absolute; inset: 0; z-index: 45; background: rgba(0, 0, 0, 0.74); padding: calc(var(--bar-base) + env(safe-area-inset-top) + 56px) 16px 0; } /* at the top, so the keyboard never covers it */
+.sheet-in { background: var(--surface); border: 1px solid var(--line); border-radius: 18px; padding: 18px; }
+.sheet-title { margin: 6px 0 12px; font-size: 15px; font-weight: 600; line-height: 1.3; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+#sheet textarea { width: 100%; padding: 12px 14px; border-radius: 12px; border: 1px solid var(--line); background: #000; color: var(--text); font: inherit; font-size: 16px; outline: none; resize: none; display: block; }
+#sheet textarea:focus { border-color: rgba(255, 255, 255, 0.3); }
+.sheet-btns { display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px; }
+.pill.go { background: var(--text); color: #000; border-color: transparent; }
+.card--recall .quote { margin-top: 14px; font-size: 27px; line-height: 1.2; }
+.card--recall .from { display: block; margin-top: 16px; color: var(--dim); font-size: 14px; text-decoration: underline; text-underline-offset: 3px; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+.choices3 { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 16px; }
+.card--review h2.rv-head, .review-box h2.rv-head { font-size: 22px; line-height: 1.22; -webkit-line-clamp: 5; }
+.review-box h2.rv-head { font-size: 19px; font-weight: 700; letter-spacing: -0.01em; margin-top: 8px; }
+.rv-line { margin-top: 12px; font-size: 15px; line-height: 1.4; color: #c9c9ce; }
+.rv-line b { color: var(--text); }
+
+/* why a card is in front of you, and the takeaways drawn from its description */
+.why { margin-top: 8px; font-size: 14px; line-height: 1.35; color: #c9c9ce; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+.why::before { content: "Why"; margin-right: 8px; font-size: 11px; font-weight: 700; letter-spacing: 0.09em; text-transform: uppercase; color: var(--accent); }
+.points { margin: 12px 0 0; padding-left: 18px; display: grid; gap: 6px; color: #c9c9ce; font-size: 15px; line-height: 1.4; }
+.points[data-label]::before { content: attr(data-label); display: block; margin: 0 0 2px -18px; font-size: 11px; font-weight: 600; letter-spacing: 0.09em; text-transform: uppercase; color: var(--dim); }
+.results .points { display: none; }
+#feed .card--short .why, #feed .card--short .points { display: none; }
+#feed .card--short.open .why { display: -webkit-box; }
+#feed .card--short.open .points { display: grid; font-size: 14px; }
+
+/* A full-length video, kept as quiet as a Short: the picture edge to edge, then the title and why it is here. A tap on the words opens the rest. */
+#feed .card--video { gap: 14px; }
+#feed .card--video .media { width: calc(100% + 48px); margin-inline: -24px; border-radius: 0; }
+#feed .card--video > div:not(.media):not(.foot):not(.count) { cursor: pointer; }
+#feed .card--video h2 { margin-top: 6px; font-size: 20px; line-height: 1.22; -webkit-line-clamp: 2; }
+#feed .card--video .excerpt, #feed .card--video .points, #feed .card--video .also, #feed .card--video .lessbtn, #feed .card--video .foot > .pill.follow { display: none; }
+#feed .card--video.lesson .excerpt, #feed .card--video.open .excerpt { display: -webkit-box; -webkit-line-clamp: 4; }
+#feed .card--video.open h2 { -webkit-line-clamp: 5; }
+#feed .card--video.open .points { display: grid; }
+#feed .card--video.open .also, #feed .card--video.open .lessbtn { display: block; }
+#feed .card--video.open .foot > .pill.follow { display: inline-flex; }
+
+/* ---------- settings in six groups ---------- */
+details.grp { border-bottom: 1px solid var(--line); }
+details.grp > summary { list-style: none; display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 18px 0; cursor: pointer; font-size: 20px; font-weight: 700; letter-spacing: -0.02em; }
+details.grp > summary::-webkit-details-marker { display: none; }
+details.grp > summary small { display: block; margin-top: 2px; font-size: 14px; font-weight: 400; letter-spacing: 0; color: var(--dim); }
+details.grp > summary .chev { color: var(--dim); font-size: 24px; transition: transform 0.2s; }
+details.grp[open] > summary .chev { transform: rotate(90deg); }
+details.grp[open] { padding-bottom: 30px; }
+#settings details.grp > summary + h3 { margin-top: 10px; }
+.source-row.two .name small { display: block; font-size: 12px; color: var(--dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.goal { padding: 12px 0 14px; border-bottom: 1px solid var(--line); }
+.goal-top { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin-bottom: 8px; font-size: 15px; font-weight: 600; }
+.goal input { width: 100%; height: 42px; padding: 0 14px; border-radius: 12px; border: 1px solid var(--line); background: var(--surface); color: var(--text); font: inherit; font-size: 16px; outline: none; }
+.goal input:focus { border-color: rgba(255, 255, 255, 0.3); }
+.steps { margin: 0 0 14px; padding-left: 20px; display: grid; gap: 6px; color: var(--dim); font-size: 14px; }
+.steps a { color: var(--accent); }
+.sb { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 4px; }
+.sb b { display: block; font-size: 26px; font-weight: 700; letter-spacing: -0.02em; font-variant-numeric: tabular-nums; }
+.sb span { font-size: 12px; font-weight: 600; letter-spacing: 0.09em; text-transform: uppercase; color: var(--dim); }
+.sb-bar { height: 6px; margin-top: 12px; border-radius: 3px; background: var(--surface); overflow: hidden; }
+.sb-bar i { display: block; height: 100%; min-width: 3px; border-radius: 3px; background: #30d158; }
+#feed .card--video .src { flex-basis: 100%; } /* keeps the channel's name on its own line now the Following pill is folded away */

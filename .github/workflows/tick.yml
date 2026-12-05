@@ -1,0 +1,30 @@
+# The 15-minute clock. GitHub's own schedule has never fired for this repository, so this workflow keeps time instead:
+# its one job belongs to the "tick" environment, which has a 15-minute wait timer. The job sits in GitHub's queue for
+# those 15 minutes using no machine at all, then starts the next refresh and the next tick.
+# "Refresh feed and publish" restarts this chain whenever it finds no tick waiting, so a hiccup mends itself.
+name: Tick
+on:
+  workflow_dispatch:
+permissions:
+  actions: write
+  contents: read
+concurrency:
+  group: tick
+  cancel-in-progress: false
+jobs:
+  wait:
+    runs-on: ubuntu-latest
+    environment: tick
+    steps:
+      - name: Start the next refresh, then the next tick
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # Safety: only carry on if this run really waited. If the environment ever loses its wait timer, the chain stops here
+          # instead of spinning.
+          created=$(gh run view "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --json createdAt --jq .createdAt)
+          waited=$(( $(date +%s) - $(date -d "$created" +%s) ))
+          echo "Waited ${waited}s"
+          if [ "$waited" -lt 600 ]; then echo "No wait happened: not starting another tick. Check the tick environment's wait timer."; exit 0; fi
+          gh workflow run tick.yml --repo "$GITHUB_REPOSITORY" --ref main
+          gh workflow run publish.yml --repo "$GITHUB_REPOSITORY" --ref main

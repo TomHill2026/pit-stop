@@ -1,5 +1,9 @@
 // Pit Stop: a capped, finite daily feed. All state lives in localStorage.
-const KEY = 'pitstop:v1';
+import { rng, shuffle, weightOf, fitOf, quotas, spaceOut, tidy, RECALL_DAYS, recallDue, pack, unpack, weakSources } from './lib.js';
+// The preview copy (the same site under /next/) keeps its own saved state, so trying a change there never touches the real app.
+const PREVIEW = location.pathname.includes('/next/');
+const KEY = PREVIEW ? 'pitstop:next' : 'pitstop:v1';
+if (PREVIEW && !localStorage.getItem(KEY) && localStorage.getItem('pitstop:v1')) localStorage.setItem(KEY, localStorage.getItem('pitstop:v1'));
 const $ = (s) => document.querySelector(s);
 const pad = (n) => String(n).padStart(2, '0');
 const dayOf = (d = new Date()) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
@@ -20,6 +24,7 @@ const ICON = {
   play: '<svg viewBox="0 0 24 24"><path d="M7 4.5v15a1 1 0 0 0 1.5.86l12.5-7.5a1 1 0 0 0 0-1.72L8.5 3.64A1 1 0 0 0 7 4.5z"/></svg>',
   pause: '<svg viewBox="0 0 24 24"><rect x="6" y="4" width="4.5" height="16" rx="1"/><rect x="13.5" y="4" width="4.5" height="16" rx="1"/></svg>',
   up: '<svg viewBox="0 0 24 24"><path d="M12 19V5M5 12l7-7 7 7"/></svg>',
+  note: '<svg viewBox="0 0 24 24"><path d="M4 20h4L19 9l-4-4L4 16zM13.5 6.5l4 4"/></svg>',
   down: '<svg viewBox="0 0 24 24"><path d="M12 5v14M5 12l7 7 7-7"/></svg>',
   save: '<svg viewBox="0 0 24 24"><path d="M6.5 4h11a.5.5 0 0 1 .5.5V20l-6-4-6 4V4.5a.5.5 0 0 1 .5-.5z"/></svg>',
   share: '<svg viewBox="0 0 24 24"><path d="M12 15V3M8 7l4-4 4 4M5 12v7a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-7"/></svg>',
@@ -48,7 +53,7 @@ async function checkBuild(force) {
 function load() {
   let s = {};
   try { s = JSON.parse(localStorage.getItem(KEY)) || {}; } catch { /* fresh start */ }
-  state = { mix: { ...cfg.defaultMix }, unfollowed: [], seen: {}, votes: {}, saved: [], day: null, mood: 0.5, ...s };
+  state = { mix: { ...cfg.defaultMix }, unfollowed: [], seen: {}, votes: {}, saved: [], notes: [], day: null, mood: 0.5, ...s };
   if (state.mixVersion !== cfg.mixVersion) { // the category list changed: start from the new default mix
     state.mix = { ...cfg.defaultMix }; state.mixVersion = cfg.mixVersion; state.mixReset = true;
   }
@@ -103,13 +108,14 @@ function nudge(sourceId, by) {
   l[sourceId] = Math.max(-3, Math.min(3, (l[sourceId] || 0) + by));
   if (Math.abs(l[sourceId]) < 0.05) delete l[sourceId];
 }
+const EXTRA = new Set(['do', 'recall', 'review', 'checkin']); // cards the app deals itself: nothing to judge a source by
 let cur = null; // the feed card on screen now: { it, ms on screen }
 const judged = new Set();
 function settle(it) {
   if (cur && cur.it.id === it?.id) return;
-  if (cur && !judged.has(cur.it.id) && cur.it.type !== 'do') {
+  if (cur && !judged.has(cur.it.id) && !EXTRA.has(cur.it.type)) {
     if (cur.ms < 2500) { nudge(cur.it.sourceId, -0.15); judged.add(cur.it.id); }
-    else if (cur.ms > 20000) { nudge(cur.it.sourceId, 0.25); judged.add(cur.it.id); }
+    else if (cur.ms > 20000) { nudge(cur.it.sourceId, 0.25); judged.add(cur.it.id); watchedCard(cur.it); }
   }
   cur = it ? { it, ms: 0 } : null;
 }
@@ -117,19 +123,8 @@ function settle(it) {
 const blocked = () => state.blocked || (state.blocked = []);
 const isBlocked = (it) => !!it.via && blocked().some((b) => b.toLowerCase() === it.via.toLowerCase());
 const newSince = (it) => !!state.visit?.prev && (it.published || '') > state.visit.prev;
-// Score -> how often a source is picked within its category. +2 doubles it, -2 halves it, capped at 4x either way.
-const weightOf = (score = 0) => 2 ** (Math.max(-4, Math.min(4, score)) / 2);
 
 // ---------- deck ----------
-function rng(seedStr) {
-  let a = 2166136261;
-  for (const c of seedStr) a = Math.imul(a ^ c.charCodeAt(0), 16777619);
-  return () => { a |= 0; a = (a + 0x6d2b79f5) | 0; let t = Math.imul(a ^ (a >>> 15), 1 | a); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
-}
-function shuffle(arr, rand) {
-  for (let i = arr.length - 1; i > 0; i--) { const j = Math.floor(rand() * (i + 1)); [arr[i], arr[j]] = [arr[j], arr[i]]; }
-  return arr;
-}
 // Mood slider: 0 = wind down, 0.5 = neutral (your mix as set), 1 = switch on.
 // Each category has an energy score in config.json; the slider multiplies its share up or down by up to about 7x.
 function moodFactor(catId) {
@@ -165,16 +160,12 @@ function buildDeck(seed, size = cfg.deckSize, reuse = false) {
   const pool = feed.items.filter((i) => usable(i) && !state.seen[i.id] && !(i.dup && shown.has(i.dup)));
 
   // Quotas by largest remainder, from the mix (scaled to 100).
-  const active = cats.filter((c) => share[c.id] > 0);
-  const total = active.reduce((a, c) => a + share[c.id], 0) || 1;
-  const quota = active.map((c) => { const exact = (share[c.id] / total) * size; return { id: c.id, n: Math.floor(exact), rem: exact % 1 }; });
-  let spare = size - quota.reduce((a, q) => a + q.n, 0);
-  for (const q of [...quota].sort((a, b) => b.rem - a.rem)) { if (spare-- <= 0) break; q.n++; }
+  const quota = quotas(share, cats.map((c) => c.id), size);
 
   // Within a category: newest first from each source. Which source goes next is a weighted draw:
   // upvoted sources come up more, downvoted ones less, and every pick makes a repeat less likely.
   const scores = sourceScores(true), hit = interestMatcher();
-  const fit = (it) => (it.score == null ? 1 : 0.4 + it.score / 5); // scored against your goals: 3 is neutral, 10 is 2.4x
+  const fit = (it) => fitOf(it.score); // scored against your goals: 3 is neutral, 10 is 2.4x
   // Feed order setting: 0 = most relevant (your topics and votes decide, age ignored), 1 = most recent (new cards first, topics barely matter).
   const fresh = state.fresh ?? 0.5, now = Date.now();
   const hitBoost = 1 + 6 * (1 - fresh); // 7x at relevant, 4x in the middle, 1x at recent
@@ -216,11 +207,7 @@ function buildDeck(seed, size = cfg.deckSize, reuse = false) {
     for (const q of order) { if (deck.length >= size) break; if (lists[q.id].length) deck.push(lists[q.id].shift()); }
   }
   shuffle(deck, rand);
-  for (let i = 1; i < deck.length; i++) { // avoid the same source twice in a row
-    if (deck[i].sourceId !== deck[i - 1].sourceId) continue;
-    const j = deck.findIndex((d, k) => k > i && d.sourceId !== deck[i - 1].sourceId && (k + 1 >= deck.length || deck[k + 1].sourceId !== deck[i].sourceId));
-    if (j > 0) [deck[i], deck[j]] = [deck[j], deck[i]];
-  }
+  spaceOut(deck); // avoid the same source twice in a row
   // what was published since you were last here leads, unless the order is set to Most relevant
   if (state.visit?.prev && fresh > 0) return [...deck.filter(newSince), ...deck.filter((x) => !newSince(x))];
   return deck;
@@ -234,10 +221,29 @@ const DO = [
   { t: 'One message', x: 'Send the one message you have been putting off.', m: 2 },
   { t: 'Go outside', x: 'Ten minutes of daylight and a walk round the block. No headphones.', m: 10 },
 ];
+const focusList = () => state.profile?.focus || [];
+const goalNow = (f) => tidy(state.goals?.now?.[f] || '', 140);
 function doItem(rand, key) {
-  const focus = (state.profile?.focus || []).map((f) => ({ t: f, x: 'What is the next small step on this? Put ten minutes into it now.', m: 10 }));
+  // a goal with this month's project set asks for ten minutes on that project; one without asks for the next small step
+  const focus = focusList().map((f) => (goalNow(f) ? { t: goalNow(f), x: `Ten minutes on this now. It is this month's work under "${f}".`, m: 10 }
+    : { t: f, x: 'What is the next small step on this? Put ten minutes into it now.', m: 10 }));
   const list = [...DO, ...focus], d = list[Math.floor(rand() * list.length)];
-  return { id: 'do:' + key, sourceId: '_do', type: 'do', title: d.t, excerpt: d.x, minutes: d.m, published: '' };
+  // every other one is an "apply" card: when it comes up it looks at what you have just watched and asks you to use it
+  return { id: 'do:' + key, sourceId: '_do', type: 'do', title: d.t, excerpt: d.x, minutes: d.m, published: '', ...(rand() < 0.5 && { apply: true }) };
+}
+const noteById = (id) => (state.notes || []).find((n) => n.id === id);
+const noteFor = (itemId) => (state.notes || []).find((n) => n.item?.id === itemId && !n.dropped);
+const dueNotes = () => (state.notes || []).filter((n) => recallDue(n));
+const goalsStale = () => focusList().length > 0 && (!state.goals?.at || Date.now() - Date.parse(state.goals.at) > 30 * 864e5) && !((state.goals?.snooze || '') > dayOf());
+const reviewWaiting = () => (state.reviewData?.id && state.reviewData.id !== state.reviewDone ? state.reviewData : null);
+// Cards the app deals itself at the top of a new set: the weekly review, the monthly check-in, and up to two notes that are due back.
+function topExtras(have) {
+  const out = [];
+  const r = reviewWaiting();
+  if (r) out.push({ id: 'review:' + r.id, sourceId: '_review', type: 'review', title: 'Weekly review', published: '' });
+  if (goalsStale()) out.push({ id: 'checkin:' + dayOf().slice(0, 7), sourceId: '_checkin', type: 'checkin', title: 'Monthly check-in', published: '' });
+  for (const n of dueNotes().slice(0, 2)) out.push({ id: `recall:${n.id}:${n.step || 0}`, sourceId: '_recall', type: 'recall', note: n.id, title: 'Your note', published: '' });
+  return out.filter((x) => !have.has(x.id));
 }
 function lessonItem(c) {
   if (c.doneDay === dayOf() || c.pos >= c.items.length) return null; // one lesson a day; finished courses stop
@@ -245,12 +251,13 @@ function lessonItem(c) {
   return { id: `course:${c.id}:${c.pos}`, sourceId: 'course:' + c.id, type: 'video', videoId: l.v, title: l.t, course: c.id, published: '',
     excerpt: `Lesson ${c.pos + 1} of ${c.items.length}  ·  ${c.title}`, url: `https://www.youtube.com/watch?v=${l.v}&list=${c.id}` };
 }
-function extras(deck, seed, first) {
+function extras(deck, seed, first, have = null) { // have: ids already in today's cards (a new set passes them; adding to the end passes nothing)
   const out = [...deck], rand = rng(seed + ':extras'), every = cfg.doEvery ?? 15;
   if (every > 0 && out.length >= 4) {
     for (let at = first ? 6 + Math.floor(rand() * 4) : Math.floor(rand() * every); at <= out.length; at += every + 1) out.splice(at, 0, doItem(rand, `${seed}:${at}`));
   }
   if (first) { let at = 1; for (const c of state.courses || []) { const l = lessonItem(c); if (l) out.splice(Math.min(at++, out.length), 0, l); } }
+  if (have) { const top = topExtras(have); top.forEach((x, k) => out.splice(Math.min(x.type === 'recall' ? 2 + k : k, out.length), 0, x)); }
   return out;
 }
 function ensureDay() {
@@ -259,8 +266,8 @@ function ensureDay() {
   const limit = Date.now() - 60 * 864e5; // forget what was shown more than 60 days ago
   for (const [id, d] of Object.entries(state.seen)) if (Date.parse(d) < limit) delete state.seen[id];
   for (const k of Object.keys(state.lean || {})) { state.lean[k] *= 0.97; if (Math.abs(state.lean[k]) < 0.05) delete state.lean[k]; }
-  for (const key of ['log', 'did']) for (const d of Object.keys(state[key] || {})) if (Date.parse(d) < Date.now() - 28 * 864e5) delete state[key][d];
-  const deck = extras(buildDeck(date), date, true);
+  for (const key of ['log', 'did', 'tally']) for (const d of Object.keys(state[key] || {})) if (Date.parse(d) < Date.now() - 35 * 864e5) delete state[key][d];
+  const deck = extras(buildDeck(date), date, true, new Set());
   for (const it of deck) state.seen[it.id] = date;
   state.day = { date, deck, pos: 0, max: 0, size: deck.length, usedMs: 0 };
   save();
@@ -278,7 +285,7 @@ function rebuildUnseen() {
   if (kept.length >= total) return;
   for (const it of d.deck.slice(kept.length)) delete state.seen[it.id];
   const seed = `${d.date}:${kept.length}:${Math.round((state.mood ?? 0.5) * 20)}:${Math.round((state.blend ?? 1) * 20)}:${Math.round((state.fresh ?? 0.5) * 20)}`;
-  const rest = extras(buildDeck(seed, total - kept.length, !!(cfg.endless || cfg.testMode)), seed, !kept.some((x) => x.course));
+  const rest = extras(buildDeck(seed, total - kept.length, !!(cfg.endless || cfg.testMode)), seed, !kept.some((x) => x.course), new Set(kept.map((x) => x.id)));
   for (const it of rest) state.seen[it.id] = d.date;
   d.deck = [...kept, ...rest]; d.size = d.deck.length; d.exhausted = false;
   save(); renderFeed();
@@ -298,6 +305,7 @@ const hostOf = (u) => { try { return new URL(u).hostname.replace(/^www\./, ''); 
 const srcOf = (id) => sources.find((s) => s.id === id)
   || (String(id).startsWith('course:') ? { id, name: (state.courses || []).find((c) => 'course:' + c.id === id)?.title || 'Course', category: '_course' } : { id, name: id, category: '' });
 const catName = (id) => cats.find((c) => c.id === id)?.name || { _course: 'Course', _do: 'Do', _search: 'Search' }[id] || id;
+const tally = (k, n = 1) => { const T = state.tally || (state.tally = {}), d = T[dayOf()] || (T[dayOf()] = {}); d[k] = (d[k] || 0) + n; };
 const img = (src, fallback) => h('img', { src, alt: '', loading: 'lazy', referrerpolicy: 'no-referrer',
   onerror: (e) => { if (fallback && e.target.src !== fallback) e.target.src = fallback; else e.target.closest('.media')?.classList.add('noimg'); } });
 
@@ -499,14 +507,21 @@ function weekBox() {
   const top = Object.entries(ups).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([id]) => srcOf(id).name);
   const did = days.reduce((a, d) => a + (state.did?.[d] || 0), 0);
   const mins = Math.round(total / 60000);
+  const sum = (k) => days.reduce((a, d) => a + (state.tally?.[d]?.[k] || 0), 0);
+  const doMin = Math.round(sum('doMs') / 60000), short = (m) => (m >= 60 ? `${Math.floor(m / 60)} h ${m % 60} min` : `${m} min`);
   return h('div', {},
+    // the scoreboard that matters: time spent doing against time spent watching, and what got finished
+    h('div', { class: 'sb' },
+      h('div', {}, h('b', {}, short(doMin)), h('span', {}, 'doing')),
+      h('div', {}, h('b', {}, short(mins)), h('span', {}, 'watching'))),
+    h('div', { class: 'sb-bar' }, h('i', { style: `width:${Math.min(100, Math.round(doMin / Math.max(1, doMin + mins) * 100))}%` })),
+    h('p', { class: 'note', style: 'margin:10px 0 22px' }, `Finished this week: ${did + sum('act')} ${did + sum('act') === 1 ? 'action' : 'actions'} (${did} "do" cards, ${sum('act')} notes acted on). Notes written: ${sum('note')}. Lessons: ${sum('lesson')}.`),
     h('p', { class: 'limits' }, `${span(mins)} over ${active} ${active === 1 ? 'day' : 'days'}`, h('br'), h('span', {}, `about ${span(Math.max(1, Math.round(mins / active)))} a day, against a limit of ${span(allowanceMin())}`)),
     h('div', { class: 'bars week' }, rows.map((r) => h('div', { class: 'bar-row' + (r.got > r.aim + 10 ? ' over' : '') },
       h('div', { class: 'top' }, h('span', {}, r.name), h('span', {}, `${r.got}%  ·  aim ${r.aim}%`)),
       h('div', { class: 'track' }, h('i', { style: `width:${Math.min(100, r.got)}%` }), h('b', { style: `left:${Math.min(100, r.aim)}%` }))))),
     h('p', { class: 'note', style: 'margin-top:14px' }, [
       by._course && `Courses: ${span(Math.round(by._course / 60000))}.`,
-      did && `"Do" cards finished: ${did}.`,
       top.length && `Most upvoted: ${top.join(', ')}.`,
       'The bar is where your time went; the mark is the share you set in Daily mix.'].filter(Boolean).join(' ')));
 }
@@ -676,38 +691,174 @@ function doCard(it, i, n) {
   const btn = h('button', { class: 'pill on' }, `Start ${it.minutes} min`);
   let timer = null, end = 0;
   const stop = (finished) => {
+    const ran = finished ? it.minutes * 60000 : it.minutes * 60000 - Math.max(0, end - Date.now());
     clearInterval(timer); timer = null; doUntil = 0;
     btn.textContent = finished ? 'Again' : `Start ${it.minutes} min`; face.textContent = finished ? 'Done' : fmt(it.minutes * 60000);
-    if (finished) { navigator.vibrate?.(300); const L = state.did || (state.did = {}); L[dayOf()] = (L[dayOf()] || 0) + 1; save(); }
+    if (ran >= 60000) tally('doMs', ran); // minutes spent doing, for the week's scoreboard
+    if (finished) { navigator.vibrate?.(300); const L = state.did || (state.did = {}); L[dayOf()] = (L[dayOf()] || 0) + 1; }
+    save();
   };
   btn.onclick = () => {
     if (timer) return stop(false);
     end = Date.now() + it.minutes * 60000; doUntil = end; btn.textContent = 'Stop';
     timer = setInterval(() => { const left = end - Date.now(); if (left <= 0) stop(true); else face.textContent = fmt(left); }, 500);
   };
+  const head = h('div', { class: 'big' }, it.title), sub = h('p', { class: 'sub' }, it.excerpt);
+  const write = h('button', { class: 'lessbtn', style: 'margin:14px auto 0', hidden: true, onclick: () => openNote(it.from) }, 'Or write the step down');
   const el = h('section', { class: 'card card--do', 'data-i': i },
-    h('div', {}, h('div', { class: 'meta' }, 'Do, not watch'), h('div', { class: 'big' }, it.title), h('p', { class: 'sub' }, it.excerpt), face, btn,
+    h('div', {}, h('div', { class: 'meta' }, 'Do, not watch'), head, sub, face, btn, write,
       h('p', { class: 'note', style: 'margin-top:16px' }, 'While the timer runs, your daily limit stands still.')),
     h('div', { class: 'count' }, n ? `${i + 1} / ${n}` : `${i + 1}`));
   el._leave = () => { if (timer) stop(false); }; // swiping on ends it, so it cannot be used as free browsing time
+  // An "apply" card: when it comes up, tie it to the best thing you properly watched in the last 45 minutes.
+  const bind = () => {
+    if (!it.apply) return;
+    if (!it.from) {
+      const w = (state.day.watched || []).filter((x) => Date.now() - x.at < 45 * 60000 && x.score >= (cfg.applyAt ?? 5)).sort((a, b) => b.score - a.score)[0];
+      if (!w) return;
+      it.from = w; save();
+    }
+    head.textContent = 'Use what you just watched';
+    sub.textContent = `"${it.from.title.replace(/[.!?\s]+$/, "")}". ${it.minutes} minutes: do the first thing it showed you, or work out the one step you will take this week.`;
+    write.hidden = false;
+  };
+  el._paint = bind;
+  if (it.from) bind();
   return el;
 }
 function lessonDone(it, btn) {
   const c = (state.courses || []).find((x) => x.id === it.course);
   if (!c || `course:${c.id}:${c.pos}` !== it.id) return;
-  c.pos++; c.doneDay = dayOf(); save();
+  c.pos++; c.doneDay = dayOf(); tally('lesson'); save();
   btn.textContent = 'Done ✓'; btn.disabled = true;
   toast(c.pos >= c.items.length ? 'Course finished' : `Done. Lesson ${c.pos + 1} comes tomorrow.`);
 }
+// ---------- notes: one line on what you will use. It comes back as a card a day, a week and a month later ----------
+function watchedCard(it) { // a card that held you for 20 seconds or more
+  const d = state.day; if (!d || it.score == null) return;
+  d.watched = [{ id: it.id, title: it.title, url: it.url, sourceId: it.sourceId, type: it.type, score: it.score, at: Date.now() }, ...(d.watched || []).filter((w) => w.id !== it.id)].slice(0, 6);
+  if (it.score >= (cfg.noteAt ?? 6) && !noteFor(it.id)) askNote(it);
+}
+let askTimer, askedAt = 0;
+function askNote(it) { // a quiet offer after a good one; at most every four minutes
+  if (locked || Date.now() - askedAt < 4 * 60000) return;
+  askedAt = Date.now();
+  const b = $('#ask');
+  b.textContent = 'Good one. Note what you will use  ›'; b._it = it; b.classList.add('show');
+  clearTimeout(askTimer); askTimer = setTimeout(() => b.classList.remove('show'), 10000);
+}
+function openNote(it, after) {
+  const el = $('#sheet'), old = noteFor(it.id);
+  const area = h('textarea', { rows: 3, maxlength: 240, placeholder: 'One line. What will you use from this, and where?', 'aria-label': 'Your note' });
+  area.value = old?.text || '';
+  const close = () => { el.hidden = true; el.replaceChildren(); };
+  const keep = () => {
+    const text = area.value.replace(/\s+/g, ' ').trim();
+    if (!text) return close();
+    if (old) old.text = text;
+    else {
+      state.notes = [{ id: Date.now().toString(36), item: { id: it.id, title: it.title, url: it.url, sourceId: it.sourceId, type: it.type }, text, at: new Date().toISOString(), step: 0 }, ...(state.notes || [])].slice(0, 400);
+      tally('note'); nudge(it.sourceId, 0.5);
+    }
+    save(); close(); toast(old ? 'Note updated' : 'Kept. It comes back to you tomorrow.'); after?.(); syncSoon();
+    document.querySelectorAll('.icon.note').forEach((b) => b._paint?.());
+  };
+  el.replaceChildren(h('div', { class: 'sheet-in' },
+    h('div', { class: 'meta' }, 'What will you use from this?'),
+    h('p', { class: 'sheet-title' }, it.title),
+    area,
+    h('div', { class: 'sheet-btns' }, h('button', { class: 'pill', onclick: close }, 'Cancel'), h('button', { class: 'pill on go', onclick: keep }, 'Keep'))));
+  el.onclick = (e) => { if (e.target === el) close(); };
+  el.hidden = false; area.focus();
+}
+function noteButton(it) {
+  const b = iconBtn('note', 'Write a note', ICON.note, () => openNote(it));
+  const paint = b._paint = () => { const on = !!noteFor(it.id); b.classList.toggle('on', on); b.setAttribute('aria-pressed', on); };
+  paint();
+  return b;
+}
+const countOf = (i, n) => h('div', { class: 'count' }, n ? `${i + 1} / ${n}` : `${i + 1}`);
+function recallCard(it, i, n) {
+  const body = h('div', {});
+  const answer = (a) => {
+    const nt = noteById(it.note); if (!nt) return;
+    if (a === 'done') { nt.done = dayOf(); tally('act'); } else if (a === 'drop') nt.dropped = dayOf(); else nt.step = (nt.step || 0) + 1;
+    save(); paint(); syncSoon();
+  };
+  const paint = () => {
+    const nt = noteById(it.note), open = nt && !nt.dropped && !nt.done && `recall:${nt.id}:${nt.step || 0}` === it.id;
+    body.replaceChildren(...[
+      h('div', { class: 'meta' }, nt ? `Your note  ·  ${ago(nt.at)}` : 'Your note'),
+      h('div', { class: 'big quote' }, nt ? nt.text : 'This note has gone.'),
+      nt?.item?.title && h('a', { class: 'from', href: nt.item.url, target: '_blank', rel: 'noopener noreferrer' }, `From: ${nt.item.title}`),
+      open && h('p', { class: 'note', style: 'margin-top:24px' }, 'Have you used it yet?'),
+      open ? h('div', { class: 'choices3' },
+        h('button', { class: 'pill on', onclick: () => answer('done') }, 'Done it'),
+        h('button', { class: 'pill', onclick: () => answer('keep') }, 'Not yet'),
+        h('button', { class: 'pill', onclick: () => answer('drop') }, 'Drop it'))
+        : nt && h('p', { class: 'note', style: 'margin-top:24px' }, nt.done ? 'Done. One for the doing column.' : nt.dropped ? 'Dropped.'
+          : (nt.step || 0) >= RECALL_DAYS.length ? 'Kept. That was its last visit.' : `Kept. It comes back ${['a day', 'a week', 'a month'][nt.step]} after you wrote it.`),
+    ].filter(Boolean));
+  };
+  paint();
+  return h('section', { class: 'card card--recall', 'data-i': i }, body, countOf(i, n));
+}
+// The weekly review is written on your own computer from the private backup, and read back from there. Everything in it is shown as plain text.
+function reviewParts(r, repaint) {
+  const done = state.reviewDone === r.id;
+  const change = Object.entries(r.mixChange || {}).filter(([id, d]) => cats.some((c) => c.id === id) && Number.isInteger(d) && d && Math.abs(d) <= 20).slice(0, 3);
+  const finish = (applied) => {
+    if (applied) for (const [id, d] of change) state.mix[id] = Math.max(0, Math.min(100, (state.mix[id] || 0) + d));
+    state.reviewDone = r.id; if (applied) state.reviewApplied = r.id;
+    save(); repaint(); syncSoon();
+    if (applied) { toast('Mix changed'); rebuildUnseen(); }
+  };
+  return [
+    h('div', { class: 'meta' }, `Weekly review  ·  ${tidy(r.id, 12)}`),
+    h('h2', { class: 'rv-head' }, tidy(r.headline, 130)),
+    h('ul', { class: 'points' }, (Array.isArray(r.went) ? r.went : []).slice(0, 3).map((x) => h('li', {}, tidy(x, 160)))),
+    change.length > 0 && h('p', { class: 'rv-line' }, h('b', {}, 'One change: '), change.map(([id, d]) => `${catName(id)} ${d > 0 ? '+' : '−'}${Math.abs(d)}`).join(', ') + (r.why ? `. ${tidy(r.why, 150)}` : '')),
+    r.experiment && h('p', { class: 'rv-line' }, h('b', {}, 'This week, try: '), tidy(r.experiment, 180)),
+    done ? h('p', { class: 'note', style: 'margin-top:18px' }, state.reviewApplied === r.id ? 'Change applied to your Daily mix.' : 'Read. Mix left as it is.')
+      : h('div', { class: 'choices3' },
+        change.length > 0 && h('button', { class: 'pill on', onclick: () => finish(true) }, 'Apply the change'),
+        h('button', { class: 'pill', onclick: () => finish(false) }, change.length ? 'Not now' : 'Got it')),
+  ].filter(Boolean);
+}
+function reviewCard(it, i, n) {
+  const body = h('div', {});
+  const paint = () => {
+    const r = state.reviewData;
+    body.replaceChildren(...(r && 'review:' + r.id === it.id ? reviewParts(r, paint) : [h('div', { class: 'meta' }, 'Weekly review'), h('p', { class: 'sub' }, 'A newer review has replaced this one. It is in Settings, under Progress.')]));
+  };
+  paint();
+  return h('section', { class: 'card card--review', 'data-i': i }, body, countOf(i, n));
+}
+function checkinCard(it, i, n) {
+  const row = h('div', { class: 'choices3', style: 'justify-content:center' },
+    h('button', { class: 'pill on', onclick: () => renderSettings('you') }, 'Set them now'),
+    h('button', { class: 'pill', onclick: () => {
+      state.goals = { ...(state.goals || {}), snooze: dayOf(new Date(Date.now() + 3 * 864e5)) }; save();
+      row.replaceChildren(h('p', { class: 'note' }, 'It will ask again in three days.'));
+    } }, 'Later'));
+  return h('section', { class: 'card card--do', 'data-i': i }, h('div', {},
+    h('div', { class: 'meta' }, 'Monthly check-in'), h('div', { class: 'big' }, 'What are you working on this month?'),
+    h('p', { class: 'sub' }, 'Five minutes. One project or one question under each goal, so the feed aims at what you are doing now.'), row), countOf(i, n));
+}
 function card(it, i, n) {
   if (it.type === 'do') return doCard(it, i, n);
+  if (it.type === 'recall') return recallCard(it, i, n);
+  if (it.type === 'review') return reviewCard(it, i, n);
+  if (it.type === 'checkin') return checkinCard(it, i, n);
   const s = srcOf(it.sourceId);
   const kind = { video: 'Video', short: 'Short', article: 'Article', podcast: 'Podcast' }[it.type];
   const isVid = it.type === 'video' || it.type === 'short';
   const text = h('div', {},
     h('div', { class: 'meta' }, [catName(s.category), kind, it.score != null && `Fit ${it.score}/10`, newSince(it) && 'New'].filter(Boolean).join('  ·  ')),
     h('h2', {}, it.title),
-    it.type !== 'short' && it.excerpt && h('p', { class: 'excerpt' }, it.excerpt),
+    it.why && h('p', { class: 'why' }, it.why), // one line from the scorer on why this is in front of you
+    it.type !== 'short' && it.excerpt && !(it.type === 'article' && it.points?.length) && h('p', { class: 'excerpt' }, it.excerpt),
+    it.points?.length > 0 && h('ul', { class: 'points', 'data-label': 'From its description' }, it.points.map((p) => h('li', {}, p))),
     it.also?.length > 0 && h('p', { class: 'also' }, `Also covered by ${it.also.join(', ')}`),
     it.via && s.type === 'topic' && isVid && h('button', { class: 'lessbtn', onclick: () => {
       if (!isBlocked(it)) blocked().push(it.via);
@@ -715,8 +866,9 @@ function card(it, i, n) {
     } }, `Hide everything from ${it.via}`),
     it.doc && h('a', { class: 'doc', href: it.doc, target: '_blank', rel: 'noopener noreferrer' }, 'Source document ↗', h('span', {}, hostOf(it.doc))));
   // A Short shows one quiet line under the video; a tap on that line opens the rest (category, full title, follow) and a second tap folds it away.
-  if (it.type === 'short') text.onclick = (e) => { if (!e.target.closest('button, a')) e.currentTarget.parentElement.classList.toggle('open'); };
-  return h('section', { class: `card card--${it.type}`, 'data-i': i },
+  // A full-length video is kept as quiet: the title and why it is here. A tap opens the description and the takeaways.
+  if (isVid) text.onclick = (e) => { if (!e.target.closest('button, a')) e.currentTarget.parentElement.classList.toggle('open'); };
+  return h('section', { class: `card card--${it.type}${it.course ? ' lesson' : ''}`, 'data-i': i },
     isVid ? videoMedia(it) : it.image && h('div', { class: 'media' }, img(it.image)),
     text,
     it.type === 'podcast' && podcastPlayer(it),
@@ -724,7 +876,7 @@ function card(it, i, n) {
       h('span', { class: 'src' }, it.via ? `${it.via}` : s.name, h('span', {}, [it.via && `in ${s.name}`, ago(it.published)].filter(Boolean).join('  ·  '))),
       it.course ? h('button', { class: 'pill on', onclick: (e) => lessonDone(it, e.currentTarget) }, 'Lesson done') : followPill(s.id),
       h('div', { class: 'actions' },
-        ...voteButtons(it), h('span', { class: 'gap' }), saveButton(it),
+        ...voteButtons(it), h('span', { class: 'gap' }), noteButton(it), saveButton(it),
         iconBtn('share', 'Share link', ICON.share, () => share(it)),
         h('a', { class: 'pill out', href: outHref(it), target: '_blank', rel: 'noopener noreferrer', onclick: () => { nudge(it.sourceId, 0.4); save(); } }, outLabel(it)))),
     h('div', { class: 'count' }, n ? `${i + 1} / ${n}` : `${i + 1}`));
@@ -1019,7 +1171,7 @@ async function refreshDeck() { // the refresh button, or a pull down on the firs
   sources = feed.sources || []; cats = feed.categories || [];
   const d = state.day;
   d.rev = (d.rev || 0) + 1;
-  const deck = extras(buildDeck(`${d.date}#${d.rev}`, cfg.deckSize, true), `${d.date}#${d.rev}`, true); // repeats allowed where a category has run out
+  const deck = extras(buildDeck(`${d.date}#${d.rev}`, cfg.deckSize, true), `${d.date}#${d.rev}`, true, new Set()); // repeats allowed where a category has run out
   for (const it of deck) state.seen[it.id] = d.date;
   Object.assign(d, { deck, pos: 0, max: 0, size: deck.length, exhausted: false });
   save(); renderFeed();
@@ -1061,6 +1213,13 @@ function applyProfile(text) {
   state.profile = { at: new Date().toISOString(), focus: strings(p.newYou?.focus, 8, 120) };
   save(); rebuildUnseen();
 }
+function weekNumbers() {
+  const days = Array.from({ length: 7 }, (_, k) => dayOf(new Date(Date.now() - k * 864e5)));
+  const sum = (k) => days.reduce((a, d) => a + (state.tally?.[d]?.[k] || 0), 0);
+  const by = {};
+  for (const d of days) for (const [c, ms] of Object.entries(state.log?.[d] || {})) by[catName(c)] = (by[catName(c)] || 0) + Math.round(ms / 60000);
+  return { minutesWatchingByCategory: by, minutesDoing: Math.round(sum('doMs') / 60000), doCardsFinished: days.reduce((a, d) => a + (state.did?.[d] || 0), 0), notesActedOn: sum('act'), notesWritten: sum('note'), lessons: sum('lesson') };
+}
 function exportData() { // what you actually did, for the review chat
   const scores = sourceScores(), d = state.day || {};
   const data = {
@@ -1072,6 +1231,9 @@ function exportData() { // what you actually did, for the review chat
     votesBySource: Object.entries(scores).filter(([, v]) => v).map(([id, v]) => ({ source: srcOf(id).name, category: catName(srcOf(id).category), score: v })).sort((x, y) => y.score - x.score),
     saved: state.saved.slice(0, 40).map((it) => ({ title: it.title, source: srcOf(it.sourceId).name })),
     unfollowed: state.unfollowed.map((id) => srcOf(id).name),
+    thisMonth: focusList().map((f) => ({ goal: f, workingOn: goalNow(f) })).filter((g) => g.workingOn),
+    notes: (state.notes || []).slice(0, 20).map((n) => ({ note: n.text, from: n.item?.title, written: n.at.slice(0, 10), ...(n.done && { doneOn: n.done }), ...(n.dropped && { dropped: true }) })),
+    last7Days: weekNumbers(),
   };
   return 'PIT STOP DATA\n' + JSON.stringify(data, null, 1);
 }
@@ -1098,6 +1260,166 @@ function newYouBox() {
     ].filter(Boolean));
   };
   paint();
+  return box;
+}
+function goalsBox() {
+  const box = h('div', { class: 'topic-box' });
+  const add = h('input', { type: 'text', maxlength: 80, placeholder: 'Add a goal, in under ten words', 'aria-label': 'Add a goal', enterkeyhint: 'done' });
+  const addGoal = () => {
+    const t = add.value.replace(/\s+/g, ' ').trim(); if (!t || focusList().includes(t)) return;
+    state.profile = { at: new Date().toISOString(), ...(state.profile || {}), focus: [...focusList(), t].slice(0, 8) }; add.value = ''; save(); paint();
+  };
+  add.onkeydown = (e) => { if (e.key === 'Enter') addGoal(); };
+  const paint = () => {
+    const G = state.goals || (state.goals = {}), now = G.now || (G.now = {});
+    box.replaceChildren(...[
+      ...focusList().map((f) => {
+        const inp = h('input', { type: 'text', maxlength: 140, placeholder: 'This month: one project or one question', 'aria-label': `This month, for: ${f}`, enterkeyhint: 'done' });
+        inp.value = now[f] || '';
+        inp.oninput = () => { now[f] = inp.value; };
+        inp.onchange = save;
+        return h('div', { class: 'goal' },
+          h('div', { class: 'goal-top' }, h('span', {}, f), h('button', { class: 'lessbtn', style: 'margin:0', 'aria-label': `Remove the goal: ${f}`, onclick: () => { state.profile.focus = focusList().filter((x) => x !== f); delete now[f]; save(); paint(); } }, 'Remove')),
+          inp);
+      }),
+      focusList().length < 8 && h('div', { class: 'topic-add', style: 'margin-top:14px' }, add, h('button', { class: 'pill', onclick: addGoal }, 'Add')),
+      focusList().length > 0 && h('button', { class: 'pill on', style: 'margin-top:12px', onclick: () => {
+        for (const k of Object.keys(now)) { now[k] = tidy(now[k], 140); if (!focusList().includes(k) || !now[k]) delete now[k]; }
+        G.at = new Date().toISOString(); delete G.snooze; save(); toast('Saved. The next check-in is in a month.'); paint(); syncSoon(2000);
+      } }, 'Save for this month'),
+      h('p', { class: 'note', style: 'margin-top:12px' }, !focusList().length ? 'No goals yet. Add one here, or apply a profile under New you.' : G.at ? `Last set ${ago(G.at)}. Pit Stop asks again a month after that.` : 'Not set for this month yet.'),
+    ].filter(Boolean));
+  };
+  paint();
+  return box;
+}
+function notesBox() {
+  const box = h('div', {});
+  const paint = () => {
+    const list = (state.notes || []).slice(0, 40);
+    box.replaceChildren(...(list.length ? list.map((n) => h('div', { class: 'saved-row' },
+      h('div', { class: 'title', style: 'font-size:16px' }, n.text),
+      h('div', { class: 'by' }, [n.item?.title, ago(n.at), n.done ? 'done' : n.dropped ? 'dropped' : (n.step || 0) >= RECALL_DAYS.length ? 'kept' : recallDue(n) ? 'due back now' : `back ${RECALL_DAYS[n.step || 0]}d after writing`].filter(Boolean).join('  ·  ')),
+      h('div', { class: 'actions' },
+        n.item?.url && h('a', { class: 'pill out', href: n.item.url, target: '_blank', rel: 'noopener noreferrer' }, 'Open ↗'),
+        h('span', { class: 'gap' }),
+        h('button', { class: 'pill', onclick: () => { state.notes = state.notes.filter((x) => x.id !== n.id); save(); paint(); syncSoon(); } }, 'Remove'))))
+      : [h('p', { class: 'note' }, 'No notes yet.')]));
+  };
+  paint();
+  return box;
+}
+function reviewBox() {
+  const box = h('div', { class: 'review-box' });
+  const paint = () => {
+    const r = state.reviewData;
+    box.replaceChildren(...(r?.id ? reviewParts(r, paint) : [h('p', { class: 'note' }, syncOn()
+      ? 'None yet. Once a week your computer reads the private backup, has Claude compare the week with your goals, and puts a short review here: what happened, one change to the mix, one thing to try.'
+      : 'Turn on Backup (under Backup and accounts) and a short review arrives here once a week: what happened, one change to the mix, one thing to try.')]));
+  };
+  paint();
+  return box;
+}
+
+// ---------- private backup: a copy of what this phone knows, kept in a private repository of yours ----------
+const SYNC_KEY = 'pitstop:sync'; // the access token is stored apart from everything else and is never part of the backup
+const syncToken = () => (PREVIEW ? '' : localStorage.getItem(SYNC_KEY) || '');
+const syncOn = () => !!cfg.sync?.repo && !!syncToken();
+let syncBusy = false, syncTimer, syncErr = '', syncFound = null;
+async function ghApi(path, opts = {}) {
+  const res = await fetch(`https://api.github.com/repos/${cfg.sync.repo}${path}`, { cache: 'no-store', ...opts,
+    headers: { Authorization: `Bearer ${syncToken()}`, Accept: 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28', ...(opts.body && { 'Content-Type': 'application/json' }) } });
+  if (res.status === 404 && !opts.method) return null;
+  if (!res.ok) throw new Error(res.status === 401 ? 'GitHub refused the token' : res.status === 403 ? 'the token is not allowed to do that' : res.status === 409 || res.status === 422 ? 'conflict' : `GitHub answered ${res.status}`);
+  return res.json();
+}
+const b64 = (str) => { const bytes = new TextEncoder().encode(str); let bin = ''; for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000)); return btoa(bin); };
+const unb64 = (t) => new TextDecoder().decode(Uint8Array.from(atob(String(t).replace(/\s/g, '')), (c) => c.charCodeAt(0)));
+async function readFileOf(name) { // { data, sha } or null
+  const j = await ghApi('/contents/' + name); if (!j) return null;
+  const content = j.content || (await ghApi('/git/blobs/' + j.sha))?.content; // a file over 1 MB comes without its content
+  return { data: JSON.parse(unb64(content)), sha: j.sha };
+}
+async function pullReview() {
+  try {
+    const r = (await readFileOf('review.json'))?.data;
+    if (r && typeof r.id === 'string' && r.id !== state.reviewData?.id) { state.reviewData = r; save(); }
+  } catch { /* no review yet, or not readable: nothing to show */ }
+}
+async function backup() {
+  if (!syncOn() || syncBusy || !state.sync?.linked) return false;
+  syncBusy = true; paintBackup();
+  try {
+    const put = (sha) => ghApi('/contents/state.json', { method: 'PUT', body: JSON.stringify({ message: 'Backup', content: b64(JSON.stringify(pack(state))), ...(sha && { sha }) }) });
+    let done;
+    try { done = await put(state.sync.sha); }
+    catch (e) { if (e.message !== 'conflict') throw e; done = await put((await ghApi('/contents/state.json'))?.sha); } // the copy there has moved on: write over the latest
+    state.sync = { linked: true, at: new Date().toISOString(), sha: done.content.sha }; syncErr = ''; save();
+    await pullReview();
+    return true;
+  } catch (e) { syncErr = e.message; return false; }
+  finally { syncBusy = false; paintBackup(); }
+}
+function syncSoon(ms = 30000) { if (!syncOn() || !state.sync?.linked) return; clearTimeout(syncTimer); syncTimer = setTimeout(backup, ms); }
+const syncDue = () => { if (syncOn() && state.sync?.linked && Date.now() - Date.parse(state.sync.at || 0) > 6 * 36e5) syncSoon(4000); }; // a few times a day while the app is in use
+async function restore() {
+  const b = await readFileOf('state.json'); if (!b) throw new Error('there is no backup yet');
+  const got = unpack(b.data), today = state.day;
+  // a restore is not a fresh allowance: today's time is the larger of what this phone and the backup have used
+  if (today && got.day?.date === today.date) today.usedMs = Math.max(today.usedMs, got.day.usedMs || 0);
+  state = { mix: { ...cfg.defaultMix }, unfollowed: [], seen: {}, votes: {}, saved: [], notes: [], mood: 0.5, ...got, day: today, sync: { linked: true, at: new Date().toISOString(), sha: b.sha } };
+  save(); location.reload();
+}
+async function linkBackup(token) { // a token has just been pasted: check it reaches the repository, then see whether a backup is already there
+  localStorage.setItem(SYNC_KEY, token.trim());
+  try {
+    if (!(await ghApi(''))) throw new Error('the token cannot see the backup repository');
+    const b = await readFileOf('state.json');
+    if (b) syncFound = b.data.backupAt || 'an earlier date'; // let the owner choose: restore it, or write over it
+    else { state.sync = { linked: true }; save(); await backup(); }
+    syncErr = '';
+  } catch (e) { localStorage.removeItem(SYNC_KEY); syncErr = e.message; }
+  paintBackup();
+}
+function paintBackup() {
+  const box = $('#backup-box'); if (!box) return;
+  const say = (t, accent) => h('p', { class: 'note', style: `margin-top:10px${accent ? ';color:var(--accent)' : ''}` }, t);
+  if (!cfg.sync?.repo) return box.replaceChildren(say('Not set up.'));
+  if (PREVIEW) return box.replaceChildren(say('Off in the preview copy, so trying things here can never write over your real backup.'));
+  if (!syncToken()) {
+    const inp = h('input', { type: 'password', placeholder: 'Paste the token here', 'aria-label': 'GitHub access token', autocomplete: 'off', autocapitalize: 'off', spellcheck: 'false' });
+    return box.replaceChildren(
+      h('p', { class: 'note' }, `Keeps a private copy of your votes, notes, goals and settings in your own private GitHub repository (${cfg.sync.repo}), so a new phone or a cleared browser loses nothing, and so the weekly review has something to read. It needs a key that only opens that one repository:`),
+      h('ol', { class: 'steps' },
+        h('li', {}, 'Open ', h('a', { href: 'https://github.com/settings/personal-access-tokens/new', target: '_blank', rel: 'noopener noreferrer' }, 'GitHub: new fine-grained token ↗'), ' and sign in.'),
+        h('li', {}, 'Name it Pit Stop backup. Expiration: the longest offered.'),
+        h('li', {}, `Repository access: Only select repositories, then ${cfg.sync.repo.split('/')[1]}.`),
+        h('li', {}, 'Permissions, Repository, Contents: Read and write. Nothing else.'),
+        h('li', {}, 'Generate token, copy it, and paste it below.')),
+      h('div', { class: 'topic-add' }, inp, h('button', { class: 'pill on', onclick: () => { if (inp.value.trim()) { box.replaceChildren(say('Checking…')); linkBackup(inp.value); } } }, 'Save')),
+      syncErr && say(`That did not work: ${syncErr}.`, true));
+  }
+  if (!state.sync?.linked && !syncFound) { box.replaceChildren(say('Checking…')); return void linkBackup(syncToken()); } // a key is saved but the choice below was never made
+  if (syncFound && !state.sync?.linked) {
+    return box.replaceChildren(
+      h('p', { class: 'limits' }, 'A backup is already there', h('br'), h('span', {}, /^\d{4}-/.test(syncFound) ? `made ${ago(syncFound)}` : '')),
+      say('Restore it to this phone, or replace it with what this phone has now.'),
+      h('div', { style: 'display:flex;gap:8px;flex-wrap:wrap;margin-top:12px' },
+        h('button', { class: 'pill on', onclick: async () => { box.replaceChildren(say('Restoring…')); try { await restore(); } catch (e) { syncErr = e.message; paintBackup(); } } }, 'Restore it here'),
+        h('button', { class: 'pill', onclick: () => { state.sync = { linked: true }; syncFound = null; save(); backup(); } }, "Replace it with this phone's")));
+  }
+  box.replaceChildren(
+    h('p', { class: 'limits' }, syncBusy ? 'Backing up…' : 'On', h('br'), h('span', {}, state.sync?.at ? `last backed up ${ago(state.sync.at)}` : 'not backed up yet')),
+    syncErr && say(`The last backup did not go through: ${syncErr}.`, true),
+    say('Backs up by itself a few times a day while you use the app. The key stays on this phone and is not part of the backup.'),
+    h('div', { style: 'display:flex;gap:8px;flex-wrap:wrap;margin-top:12px' },
+      h('button', { class: 'pill on', onclick: () => backup() }, 'Back up now'),
+      h('button', { class: 'pill', onclick: async () => { if (!confirm('Replace everything on this phone with the backup?')) return; try { await restore(); } catch (e) { syncErr = e.message; paintBackup(); } } }, 'Restore'),
+      h('button', { class: 'pill', onclick: () => { localStorage.removeItem(SYNC_KEY); if (state.sync) delete state.sync.linked; syncFound = null; save(); paintBackup(); } }, 'Turn off')));
+}
+function backupBox() {
+  const box = h('div', { id: 'backup-box' });
+  queueMicrotask(paintBackup);
   return box;
 }
 function freshRow() {
@@ -1136,7 +1458,7 @@ function topicBox() {
   paint();
   return box;
 }
-function renderSettings() {
+function renderSettings(open) { // open: the group to show unfolded ('you', 'progress', 'feed', 'sources', 'accounts', 'limits')
   stopFeedMedia();
   const el = $('#settings');
   const snapshot = () => JSON.stringify([state.mix, [...state.unfollowed].sort(), state.fresh ?? 0.5]);
@@ -1162,41 +1484,75 @@ function renderSettings() {
       scores[s.id] ? h('span', { class: 'score' + (scores[s.id] > 0 ? ' plus' : '') }, (scores[s.id] > 0 ? '+' : '−') + Math.abs(scores[s.id])) : h('span', { class: 'kind' }, s.type),
       followPill(s.id)))] : [];
   });
+  const weak = weakSources(feed.items, sources.filter((x) => follows(x.id)), state.lean || {}, scores);
+  const wanted = (state.reviewData?.suggest || []).filter((x) => x && /^UC[\w-]{22}$/.test(x.channelId || '') && !sources.some((q) => q.name.toLowerCase() === String(x.name).toLowerCase())).slice(0, 6);
+  const asked = (id) => (state.want || []).some((w) => w.channelId === id);
+  const openId = typeof open === 'string' ? open : (!el.hidden && el.querySelector('details.grp[open]')?.dataset.g) || '';
+  const group = (id, title, hint, ...kids) => h('details', { class: 'grp', name: 'grp', 'data-g': id, open: openId === id },
+    h('summary', {}, h('span', {}, title, h('small', {}, hint)), h('span', { class: 'chev' }, '›')), ...kids.flat().filter(Boolean));
+  const nNotes = (state.notes || []).filter((n) => !n.dropped).length;
   el.replaceChildren(...[
-    h('header', {}, h('h1', {}, 'Settings'), h('button', { class: 'done', onclick: () => { el.hidden = true; if (snapshot() !== before) rebuildUnseen(); } }, 'Done')),
-    h('h3', {}, 'New you'),
-    h('p', { class: 'note' }, 'An interview with Claude about where you are going sets your mix and topics. Nothing you paste leaves this device.'),
-    newYouBox(),
-    h('h3', {}, 'Your week'),
-    weekBox(),
-    h('h3', {}, 'Courses'),
-    h('p', { class: 'note' }, 'A YouTube playlist taken in order: one lesson a day, near the top of your cards, until it is finished.'),
-    courseBox(),
-    h('h3', {}, 'Feed order'),
-    h('p', { class: 'note' }, 'Most relevant puts your topics and upvoted sources first, even if a card is weeks old. Most recent puts new cards first, even if they are a looser fit.'),
-    freshRow(),
-    h('h3', {}, 'Your topics'),
-    h('p', { class: 'note' }, 'Subjects you want more of. Cards that mention one come up first.'),
-    topicBox(),
-    blocked().length > 0 && h('h3', {}, 'Hidden channels'),
-    blocked().length > 0 && hiddenBox(),
-    h('h3', {}, 'Daily mix'), h('p', { class: 'note' }, "Changes reshape the cards you haven't reached yet today."),
-    ...mixRows, h('div', { class: 'total' }, h('span', {}, 'Total'), totalEl),
-    h('h3', {}, 'Sources'),
-    h('p', { class: 'note' }, "Your votes decide how often each source appears within its category. The number is upvotes minus downvotes. Following or unfollowing reshapes the cards you haven't reached yet today."),
-    ...groups,
-    Object.keys(state.votes).length > 0 && h('button', { class: 'pill', style: 'margin-top:20px', onclick: () => { state.votes = {}; save(); renderSettings(); } }, 'Reset votes'),
-    taste && h('h3', {}, 'Taste profile'),
-    taste && h('button', { class: 'link-row', onclick: () => { el.hidden = true; renderStory(); } },
-      h('span', {}, 'Your Instagram, distilled', h('small', {}, `${num(taste.likes)} likes and ${num(taste.saves)} saves, imported ${ago(taste.generatedAt)}`)), h('span', { class: 'chev' }, '›')),
-    h('h3', {}, 'YouTube'),
-    ytBox(),
-    h('h3', {}, 'Limits'),
-    limitBox(),
-    cfg.testMode && h('p', { class: 'note', style: 'margin-top:10px;color:var(--accent)' }, 'Test mode is on: you can reset the timer. Turn it off in config.json.'),
-    cfg.testMode && h('button', { class: 'pill', style: 'margin-top:12px', onclick: () => { el.hidden = true; resetTimer(); } }, 'Reset timer'),
-    h('p', { class: 'note', style: 'margin-top:14px' }, `Once today's time is used up the feed closes until midnight, and the limit can't be raised from the closed screen.${feed.generatedAt ? ' Feed updated ' + ago(feed.generatedAt) + '.' : ''}`)].filter(Boolean));
-  el.scrollTop = 0; el.hidden = false;
+    h('header', {}, h('h1', {}, PREVIEW ? 'Settings · preview' : 'Settings'), h('button', { class: 'done', onclick: () => { el.hidden = true; if (snapshot() !== before) rebuildUnseen(); } }, 'Done')),
+    group('you', 'You', focusList().length ? `${focusList().length} goals${state.goals?.at ? ' · set ' + ago(state.goals.at) : ' · this month not set'}` : 'Where you are going',
+      h('h3', {}, 'This month'),
+      h('p', { class: 'note' }, 'Under each goal, the one project or question you are on this month. "Do" cards ask for ten minutes on it, and with backup on the scorer rates new items against it.'),
+      goalsBox(),
+      h('h3', {}, 'New you'),
+      h('p', { class: 'note' }, 'An interview with Claude about where you are going sets your mix and topics. Nothing you paste leaves this device.'),
+      newYouBox(),
+      taste && h('h3', {}, 'Old you'),
+      taste && h('button', { class: 'link-row', onclick: () => { el.hidden = true; renderStory(); } },
+        h('span', {}, 'Your Instagram, distilled', h('small', {}, `${num(taste.likes)} likes and ${num(taste.saves)} saves, imported ${ago(taste.generatedAt)}`)), h('span', { class: 'chev' }, '›'))),
+    group('progress', 'Progress', `${nNotes} ${nNotes === 1 ? 'note' : 'notes'}${state.reviewData?.id ? ' · review of ' + tidy(state.reviewData.id, 12) : ''}`,
+      h('h3', {}, 'Your week'),
+      weekBox(),
+      h('h3', {}, 'Weekly review'),
+      reviewBox(),
+      h('h3', {}, 'Your notes'),
+      h('p', { class: 'note' }, 'Tap the pencil on any card and write one line on what you will use. Each note comes back as a card a day, a week and a month later.'),
+      notesBox()),
+    group('feed', 'Feed', `${['Most relevant', 'Mostly relevant', 'Balanced', 'Mostly recent', 'Most recent'][Math.round((state.fresh ?? 0.5) * 4)]} · ${myTopics().length} topics`,
+      h('h3', {}, 'Feed order'),
+      h('p', { class: 'note' }, 'Most relevant puts your topics and upvoted sources first, even if a card is weeks old. Most recent puts new cards first, even if they are a looser fit.'),
+      freshRow(),
+      h('h3', {}, 'Daily mix'), h('p', { class: 'note' }, "Changes reshape the cards you haven't reached yet today."),
+      ...mixRows, h('div', { class: 'total' }, h('span', {}, 'Total'), totalEl),
+      h('h3', {}, 'Your topics'),
+      h('p', { class: 'note' }, 'Subjects you want more of. Cards that mention one come up first.'),
+      topicBox(),
+      h('h3', {}, 'Courses'),
+      h('p', { class: 'note' }, 'A YouTube playlist taken in order: one lesson a day, near the top of your cards, until it is finished.'),
+      courseBox(),
+      blocked().length > 0 && h('h3', {}, 'Hidden channels'),
+      blocked().length > 0 && hiddenBox()),
+    group('sources', 'Sources', `${sources.filter((x) => follows(x.id)).length} followed${weak.length ? ` · ${weak.length} worth dropping` : ''}`,
+      weak.length > 0 && h('h3', {}, 'Worth dropping'),
+      weak.length > 0 && h('p', { class: 'note' }, 'Followed sources that are not earning their place: a low fit against your goals, or you keep flicking past them.'),
+      ...weak.slice(0, 12).map((w) => h('div', { class: 'source-row two' }, h('span', { class: 'name' }, w.name, h('small', {}, `${catName(w.category)} · ${w.why}`)),
+        h('button', { class: 'pill', onclick: () => { toggleFollow(w.id); rebuildUnseen(); renderSettings('sources'); } }, 'Unfollow'))),
+      wanted.length > 0 && h('h3', {}, 'Worth adding'),
+      wanted.length > 0 && h('p', { class: 'note' }, 'Channels your topics keep finding that score well against your goals. Add one and your computer puts it in the source list at its next run.'),
+      ...wanted.map((w) => h('div', { class: 'source-row two' }, h('span', { class: 'name' }, tidy(w.name, 60), h('small', {}, `${catName(w.category)} · average fit ${Number(w.avg).toFixed(1)} over ${w.n} videos`)),
+        asked(w.channelId) ? h('span', { class: 'kind' }, 'asked for') : h('button', { class: 'pill follow', onclick: () => {
+          state.want = [...(state.want || []), { channelId: w.channelId, name: tidy(w.name, 60), category: w.category }].slice(-20); save(); syncSoon(2000); renderSettings('sources');
+        } }, 'Add'))),
+      h('h3', {}, 'All sources'),
+      h('p', { class: 'note' }, "Your votes decide how often each source appears within its category. The number is upvotes minus downvotes. Following or unfollowing reshapes the cards you haven't reached yet today."),
+      ...groups,
+      Object.keys(state.votes).length > 0 && h('button', { class: 'pill', style: 'margin-top:20px', onclick: () => { state.votes = {}; save(); renderSettings('sources'); } }, 'Reset votes')),
+    group('accounts', 'Backup and accounts', syncOn() ? `Backed up ${state.sync?.at ? ago(state.sync.at) : 'never'}` : 'Backup is off',
+      h('h3', {}, 'Backup'),
+      backupBox(),
+      h('h3', {}, 'YouTube'),
+      ytBox()),
+    group('limits', 'Limits', `${span(allowanceMin())} a day`,
+      limitBox(),
+      cfg.testMode && h('p', { class: 'note', style: 'margin-top:10px;color:var(--accent)' }, 'Test mode is on: you can reset the timer. Turn it off in config.json.'),
+      cfg.testMode && h('button', { class: 'pill', style: 'margin-top:12px', onclick: () => { el.hidden = true; resetTimer(); } }, 'Reset timer'),
+      h('p', { class: 'note', style: 'margin-top:14px' }, "Once today's time is used up the feed closes until midnight, and the limit can't be raised from the closed screen.")),
+    h('p', { class: 'note', style: 'margin-top:28px' }, feed.generatedAt ? `Feed updated ${ago(feed.generatedAt)}.` : '')].filter(Boolean));
+  el.hidden = false; el.scrollTop = 0;
+  if (openId) el.querySelector('details.grp[open]')?.scrollIntoView();
 }
 
 // ---------- search (its own small time budget inside the daily allowance) ----------
@@ -1398,6 +1754,8 @@ async function boot() {
   if (taste && !locked && state.tasteSeen !== taste.generatedAt) renderStory(); // shown once per import
   setInterval(tick, 1000);
   if (ytOn()) { loadGis().catch(() => {}); ytKeep(); }
+  syncDue(); if (syncOn()) pullReview();
+  if (PREVIEW) setTimeout(() => toast('Preview copy: your real app is untouched'), 600);
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {}); // lets Chrome install it as a full app
   addEventListener('pagehide', () => { if (state.visit) state.visit.left = new Date().toISOString(); save(); });
   document.addEventListener('visibilitychange', () => {
@@ -1405,7 +1763,7 @@ async function boot() {
     if (document.visibilityState !== 'visible' && state.visit) state.visit.left = new Date().toISOString();
     save();
     if (document.visibilityState === 'visible') {
-      checkBuild(); ytKeep();
+      checkBuild(); ytKeep(); syncDue();
       if (!locked && newVisit()) reloadFeed().then(() => { if ($('#settings').hidden && $('#search').hidden) rebuildUnseen(); });
     }
   });
@@ -1432,6 +1790,7 @@ async function boot() {
   $('#gear').onclick = renderSettings;
   $('#saved-btn').onclick = renderSaved;
   $('#clips').onclick = hideNag; // tap him and he goes
+  $('#ask').onclick = () => { $('#ask').classList.remove('show'); if ($('#ask')._it) openNote($('#ask')._it); };
   $('#refresh-btn').onclick = refreshDeck;
   $('#refresh-btn').hidden = locked; $('#tune-btn').hidden = locked;
   $('#tune-btn').onclick = () => { state.tune = !state.tune; save(); paintTune(); };

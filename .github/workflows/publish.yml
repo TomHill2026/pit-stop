@@ -1,4 +1,5 @@
 # Every 15 minutes: pull fresh items into feed.json and publish public/ to GitHub Pages.
+# The clock is the Tick workflow (tick.yml); the schedule below is kept in case GitHub ever starts honouring it.
 name: Refresh feed and publish
 on:
   push:
@@ -10,6 +11,7 @@ permissions:
   contents: read
   pages: write
   id-token: write
+  actions: write # only to start the Tick workflow when none is waiting
 concurrency:
   group: pages
   cancel-in-progress: false
@@ -24,6 +26,11 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+      - name: Check the code before anything is published
+        run: |
+          node --check public/app.js
+          node --check public/lib.js
+          node --test
       - id: pages
         uses: actions/configure-pages@v5
       - name: Start from the feed that is live now (failed sources keep their last good items)
@@ -33,12 +40,17 @@ jobs:
           else
             echo "No previous feed; starting fresh"
           fi
+          # the longer text kept for the scorer travels the same way
+          if curl -fsSL "${{ steps.pages.outputs.base_url }}/details.json" -o /tmp/details.json && node -e "JSON.parse(require('fs').readFileSync('/tmp/details.json','utf8'))"; then
+            mv /tmp/details.json public/details.json
+          fi
       - name: Bring in the fit scores (optional; made on the owner's computer, kept on the scores branch)
         run: curl -fsSL "https://raw.githubusercontent.com/${{ github.repository }}/scores/scores.json" -o scores.json || echo "No scores yet"
       - name: Fetch every source
         run: node scripts/fetch.mjs
         env:
           YOUTUBE_API_KEY: ${{ secrets.YOUTUBE_API_KEY }} # optional: lets topics pull in videos by search
+          PITSTOP_TOPICS: ${{ secrets.PITSTOP_TOPICS }}   # your search topics, kept out of the repository
       - name: Show failures
         run: tail -n 20 fetch.log || true
       - name: Never publish the personal Instagram summary
@@ -48,6 +60,20 @@ jobs:
           sed -i "s/name=\"build\" content=\"dev\"/name=\"build\" content=\"$GITHUB_SHA\"/" public/index.html
           echo "{\"v\":\"$GITHUB_SHA\"}" > public/version.json
           grep -c "$GITHUB_SHA" public/index.html
+      - name: Preview copy (the "next" branch, when there is one, is published under /next/ with the same feed)
+        run: |
+          if git fetch --depth 1 origin next 2>/dev/null; then
+            mkdir -p /tmp/next && git archive FETCH_HEAD public | tar -x -C /tmp/next
+            rm -rf public/next && mkdir -p public/next && cp -R /tmp/next/public/. public/next/
+            cp public/feed.json public/next/feed.json
+            rm -f public/next/taste.json
+            NEXT_SHA=$(git rev-parse FETCH_HEAD)
+            sed -i "s/name=\"build\" content=\"dev\"/name=\"build\" content=\"$NEXT_SHA\"/" public/next/index.html
+            echo "{\"v\":\"$NEXT_SHA\"}" > public/next/version.json
+            echo "Preview published from next at $NEXT_SHA"
+          else
+            echo "No next branch, so no preview"
+          fi
       - uses: actions/upload-pages-artifact@v3
         with:
           path: public
@@ -60,3 +86,10 @@ jobs:
       - id: deploy2
         if: steps.deploy.outcome == 'failure'
         uses: actions/deploy-pages@v4
+      - name: Keep the 15-minute clock running (start the Tick workflow if none is waiting)
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          waiting=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow tick.yml --limit 10 --json status --jq '[.[] | select(.status != "completed")] | length' || echo 1)
+          if [ "$waiting" = "0" ]; then gh workflow run tick.yml --repo "$GITHUB_REPOSITORY" --ref main && echo "Clock started"; else echo "Clock already waiting ($waiting)"; fi

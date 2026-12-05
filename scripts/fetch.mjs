@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 // Pit Stop fetcher: reads sources.json, pulls every feed, writes public/feed.json.
+// Also writes public/details.json: longer text for the scorer (scripts/score.mjs), which the phone never downloads.
 // Zero dependencies. Node 18+.  Run: node scripts/fetch.mjs
 import { readFile, writeFile, appendFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
@@ -9,6 +10,10 @@ import path from 'node:path';
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SOURCES = path.join(ROOT, 'sources.json');
 const OUT = path.join(ROOT, 'public', 'feed.json');
+const DETAILS = path.join(ROOT, 'public', 'details.json'); // longer text for the scorer; the phone never downloads it
+const TOPICS = path.join(ROOT, 'topics.local.json');       // your search topics, kept out of the repository (see privateTopics)
+// The "New you" categories: the only ones scored against your goals, so the only ones that need the longer text.
+const GOAL_CATS = new Set(['clients', 'owner', 'bodymind', 'hands', 'fuel', 'world', 'worldmore', 'selfreliance', 'topics']);
 const LOG = path.join(ROOT, 'fetch.log');
 
 const PER_FETCH = 10;        // newest items taken from each feed per run
@@ -94,6 +99,7 @@ export function parseFeed(xml) {
       title: text(tag(b, 'title'), 200),
       url,
       excerpt: text(desc),
+      long: text(body.length > desc.length ? body : desc, 1500),
       image: /^https?:/.test(image) ? image : '',
       published: Number.isFinite(t) ? new Date(t).toISOString() : '',
       videoId,
@@ -171,6 +177,7 @@ async function fetchSource(src) {
           title: it.title,
           url: it.videoId ? (f.media === 'short' ? `https://www.youtube.com/shorts/${it.videoId}` : `https://www.youtube.com/watch?v=${it.videoId}`) : (it.url || it.audio),
           excerpt: it.excerpt,
+          ...(it.long && it.long.length > it.excerpt.length && { long: it.long }),
           image: it.image || (f.media === 'podcast' ? feedImage : ''),
           published: it.published,
           ...(it.videoId && { videoId: it.videoId }),
@@ -240,6 +247,8 @@ export async function searchYouTube(src, key = YT_KEY) {
       title: text(v.snippet.title, 200), url: `https://www.youtube.com/watch?v=${v.id}`, excerpt: text(v.snippet.description),
       image: v.snippet.thumbnails?.high?.url || `https://i.ytimg.com/vi/${v.id}/hqdefault.jpg`,
       published: v.snippet.publishedAt, videoId: v.id, via: text(v.snippet.channelTitle, 60),
+      ...(/^UC[\w-]{22}$/.test(v.snippet.channelId || '') && { ch: v.snippet.channelId }), // lets the weekly review suggest the channel as a source
+      long: text(v.snippet.description, 1500),
     }));
 }
 
@@ -272,6 +281,52 @@ export function linkStories(items, sources) {
   return arts.length - heads.length;
 }
 
+// Search topics say a lot about what you are working on, so they are kept out of the public repository: on GitHub they come
+// from the PITSTOP_TOPICS secret, on your own computer from topics.local.json (git-ignored). Both hold a list of sources
+// like { "id": "topic-off-grid-solar", "name": "Off-grid solar", "category": "topics", "type": "topic", "query": "off-grid solar" }.
+export function topicList(textOf) {
+  try {
+    const j = JSON.parse(textOf || 'null'), list = Array.isArray(j) ? j : j?.sources;
+    return (Array.isArray(list) ? list : []).filter((s) => s && s.type === 'topic' && [s.id, s.name, s.category, s.query].every((x) => typeof x === 'string' && x.length > 1 && x.length < 90))
+      .map(({ id, name, category, query }) => ({ id, name, category, type: 'topic', query }));
+  } catch { return []; }
+}
+async function privateTopics() {
+  const fromEnv = topicList(process.env.PITSTOP_TOPICS);
+  if (fromEnv.length) return fromEnv;
+  try { return topicList(await readFile(TOPICS, 'utf8')); } catch { return []; }
+}
+// What the phone downloads is kept lean: a Short's description is never shown, a video's only when its card is opened, and a
+// YouTube thumbnail address can be worked out from the video's id.
+const cut = (t = '', max) => (t.length > max ? t.slice(0, max).replace(/\s+\S*$/, '') + '…' : t);
+export function lean(it) {
+  const out = { ...it };
+  if (out.type === 'short') out.excerpt = cut(out.excerpt, 90);
+  else if (out.type === 'video') out.excerpt = cut(out.excerpt, 200);
+  if (!out.excerpt) delete out.excerpt;
+  if (out.videoId && /^https:\/\/i\d?\.ytimg\.com\/vi\/[\w-]+\/hqdefault\.jpg$/.test(out.image || '')) delete out.image;
+  if (out.image === '') delete out.image;
+  delete out.long;
+  return out;
+}
+// Text written by the scorer is shown in the app, so it is cleaned again here: one line, no links, no markup.
+const plain = (t, max) => String(t ?? '').replace(/\b(?:https?:\/\/|www\.)\S+/gi, '').replace(/[<>]/g, '').replace(/\s+/g, ' ').trim().slice(0, max);
+export function applyScores(items, data = {}) {
+  const { scores = {}, why = {}, points = {} } = data;
+  let scored = 0;
+  for (const it of items) {
+    const n = scores[it.id];
+    delete it.why; delete it.points;
+    if (!Number.isInteger(n) || n < 0 || n > 10) continue;
+    it.score = n; scored++;
+    const w = typeof why[it.id] === 'string' ? plain(why[it.id], 120) : '';
+    if (w.length > 12 && n >= 5) it.why = w;
+    const p = Array.isArray(points[it.id]) ? points[it.id].filter((x) => typeof x === 'string').map((x) => plain(x, 150)).filter((x) => x.length > 12).slice(0, 3) : [];
+    if (p.length >= 2 && n >= 6) it.points = p;
+  }
+  return scored;
+}
+
 // only: fetch just the source with this id and keep everything else as it was (used when a topic is pinned).
 export async function main(only) {
   const { sources, categories } = JSON.parse(await readFile(SOURCES, 'utf8'));
@@ -282,6 +337,7 @@ export async function main(only) {
       if (typeof q === 'string' && id.length > 6 && !sources.some((s) => s.id === id)) sources.push({ id, name: q[0].toUpperCase() + q.slice(1), category: 'topics', type: 'topic', query: q });
     }
   } catch { /* no profile.json */ }
+  for (const t of await privateTopics()) if (!sources.some((s) => s.id === t.id) && categories.some((c) => c.id === t.category)) sources.push(t);
   const todo = only ? sources.filter((s) => s.id === only) : sources;
   let previous = { items: [] };
   try { previous = JSON.parse(await readFile(OUT, 'utf8')); } catch { /* first run */ }
@@ -315,8 +371,10 @@ export async function main(only) {
     byId.set(it.id, it); // keep last good items
   }
   const failures = only ? (previous.failures || []).filter((f) => sources.some((s) => s.name === f.source)) : [];
+  let details = {};
+  try { details = JSON.parse(await readFile(DETAILS, 'utf8')); } catch { /* first run */ }
   results.forEach((r, i) => {
-    for (const it of r.out) byId.set(it.id, { ...byId.get(it.id), ...it });
+    for (const { long, ...it } of r.out) { if (long) details[it.id] = long; byId.set(it.id, { ...byId.get(it.id), ...it }); }
     for (const e of r.errors) failures.push({ source: todo[i].name, error: e });
   });
 
@@ -340,18 +398,20 @@ export async function main(only) {
   const copies = linkStories(items, sources);
   // scores.json (optional, made by scripts/score.mjs): how well each item fits your goals, 0 to 10
   let scored = 0;
-  try {
-    const { scores = {} } = JSON.parse(await readFile(path.join(ROOT, 'scores.json'), 'utf8'));
-    for (const it of items) { const n = scores[it.id]; if (Number.isInteger(n) && n >= 0 && n <= 10) { it.score = n; scored++; } }
-  } catch { /* no scores yet */ }
-  console.log(`${copies} repeated stories linked, ${scored} items scored`);
+  try { scored = applyScores(items, JSON.parse(await readFile(path.join(ROOT, 'scores.json'), 'utf8'))); } catch { /* no scores yet */ }
+  console.log(`${copies} repeated stories linked, ${scored} items scored, ${items.filter((it) => it.why).length} with a reason, ${items.filter((it) => it.points).length} with takeaways`);
+  // the longer text, for goal categories only, and only while the item is in the feed
+  const catOf = new Map(sources.map((s) => [s.id, s.category]));
+  const keep = {};
+  for (const it of items) { const d = details[it.id]; if (d && GOAL_CATS.has(catOf.get(it.sourceId)) && d.length > (it.excerpt || '').length + 40) keep[it.id] = d; }
+  await writeFile(DETAILS, JSON.stringify(keep));
 
   const now = new Date().toISOString();
   await writeFile(OUT, JSON.stringify({
     generatedAt: only ? (previous.generatedAt || now) : now,
     categories,
     sources: sources.map(({ id, name, category, type, query }) => ({ id, name, category, type, ...(query && { query }) })),
-    items, failures,
+    items: items.map(lean), failures,
     ...(Object.keys(ytSearched).length && { ytSearched, ytRules: rulesChanged ? YT_RULES : previous.ytRules }),
   }));
 

@@ -10,3 +10,7 @@ fetch.log
 # Your own full profile code (private)
 my-profile.json
 public/version.json
+
+# Your search topics (private): sent to GitHub as the PITSTOP_TOPICS secret
+topics.local.json
+public/details.json
