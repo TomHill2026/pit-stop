@@ -153,7 +153,8 @@ async function fetchSource(src) {
       let xml;
       try { xml = await fetchText(f.url); }
       catch (e) { if (!f.fallback) throw e; xml = await fetchText(f.fallback); }
-      const { items, feedImage } = parseFeed(xml);
+      let { items, feedImage } = parseFeed(xml);
+      if (!items.length && f.fallback) ({ items, feedImage } = parseFeed(await fetchText(f.fallback))); // an empty answer counts as a failure too
       if (!items.length && !f.optional) throw new Error('feed parsed but contained no items');
       if (f.topic) items.forEach(tidyTopic);
       for (const it of items.slice(0, PER_FETCH)) {
