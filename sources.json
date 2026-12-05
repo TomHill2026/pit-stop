@@ -14,7 +14,7 @@
     {"id":"motorsport","name":"Motorsport"},
     {"id":"sport","name":"World sport & events"},
     {"id":"comedy","name":"Comedy"},
-    {"id":"topics","name":"Pinned topics"},
+    {"id":"topics","name":"Your topics"},
     {"id":"mypicks","name":"My picks"}
   ],
   "sources": [
@@ -138,6 +138,7 @@
     {"id":"no-such-thing-as-a-fish","name":"No Such Thing As A Fish","category":"comedy","type":"podcast","url":"https://audioboom.com/channels/2399216.rss"},
     {"id":"off-menu","name":"Off Menu","category":"comedy","type":"podcast","url":"https://feeds.acast.com/public/shows/offmenu"},
     {"id":"foil-arms-and-hog","name":"Foil Arms and Hog","category":"comedy","type":"youtube","channelId":"UCzb-6smlTg5UPirLdsdQ_cQ","shorts":true},
-    {"id":"taskmaster","name":"Taskmaster","category":"comedy","type":"youtube","channelId":"UCT5C7yaO3RVuOgwP8JVAujQ","shorts":true}
+    {"id":"taskmaster","name":"Taskmaster","category":"comedy","type":"youtube","channelId":"UCT5C7yaO3RVuOgwP8JVAujQ","shorts":true},
+    {"id":"topic-functional-mobility","name":"Functional mobility","category":"topics","type":"topic","query":"functional mobility"}
   ]
 }

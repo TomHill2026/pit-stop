@@ -59,27 +59,26 @@ Reads an Instagram "Download your information" export (HTML format) and writes `
 
 `public/taste.json` is personal. Delete it before deploying `public/` anywhere public.
 
-## Search and pinned topics
+## Search and your topics
 
 The magnifier opens search. It looks through what is already in `feed.json` and has its own budget (`searchMinutes` in `public/config.json`, 10 by default) inside the daily allowance.
 
-"Pin topic" adds a `"type": "topic"` source to `sources.json` and fetches news on that phrase from a news-search feed (Bing News, falling back to Google News). Pinned topics sit in the "Pinned topics" category, so they have a slider in the mix. Pinning from inside the app needs `scripts/serve.mjs`; on a static host, add the line to `sources.json` by hand:
+Any search has one button: **Add** (or **Remove**). Settings → Your topics lists everything added, with how many cards each has in the feed, and has its own Add box.
+
+- Adding saves the phrase on the device. Cards whose title or excerpt contain every word of it move to the front of their source, and that source is four times as likely to be drawn next.
+- On the laptop (`scripts/serve.mjs`), adding from search also writes a `"type": "topic"` source to `sources.json`, which pulls news on that phrase from a news-search feed (Bing News, falling back to Google News) with every fetch. On the published site that step is not available: add the line to `sources.json` and push.
 
 ```json
-{"id": "topic-abu-dhabi-grand-prix", "name": "Abu Dhabi Grand Prix", "category": "topics", "type": "topic", "query": "Abu Dhabi Grand Prix"}
+{"id": "topic-functional-mobility", "name": "Functional mobility", "category": "topics", "type": "topic", "query": "functional mobility"}
 ```
-
-## Interests
-
-An interest is a phrase saved on the device (Settings → Your topics, or "Add interest" in search). Cards whose title or excerpt contain every word of it move to the front of their source, and that source is four times as likely to be drawn next. Interests only reorder what the sources already bring in; to pull in new stories on a subject, pin it as a topic. Settings → Your topics lists both, with how many cards each has in the feed.
 
 ## Mood slider
 
 The slider under the time bar runs from "Wind down" to "Switch on". It scales each category's share by its `energy` score in `public/config.json` (0 = easy watching, 1 = demanding); the middle position leaves your mix exactly as set. Releasing the slider keeps the current card and rebuilds everything after it.
 
-## Insta ↔ Pit Stop slider
+## Old you ↔ New you slider
 
-The second slider blends two mixes: at "Pit Stop" you get the Daily mix from Settings; at "Insta" you get the category shares of your Instagram likes (`mixFromLikes` in `public/taste.json`); in between is a straight blend. It changes how much of each category you see, drawn from Pit Stop's own sources. It does not pull posts from Instagram. The slider only appears when `taste.json` exists, and the mood slider applies on top.
+The second slider blends two mixes: at "New you" you get the Daily mix from Settings; at "Old you" you get the category shares of your Instagram likes (`mixFromLikes` in `public/taste.json`); in between is a straight blend. It changes how much of each category you see, drawn from Pit Stop's own sources. It does not pull posts from Instagram. The slider only appears when `taste.json` exists, and the mood slider applies on top.
 
 ## Autoplay
 

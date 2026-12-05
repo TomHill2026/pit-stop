@@ -55,6 +55,13 @@ function toggleInterest(q) {
   state.interests = on ? [...interests(), q] : interests().filter((x) => x.toLowerCase() !== q.toLowerCase());
   save(); rebuildUnseen(); return on;
 }
+// Everything you've added, as one list: phrases saved on this device plus topics news is being pulled on.
+function myTopics() {
+  const out = new Map();
+  for (const s of sources.filter((x) => x.type === 'topic' && follows(x.id))) out.set(s.query.toLowerCase(), { name: s.name, q: s.query, src: s });
+  for (const q of interests()) if (!out.has(q.toLowerCase())) out.set(q.toLowerCase(), { name: q, q });
+  return [...out.values()];
+}
 function interestMatcher() {
   const sets = interests().map((x) => x.toLowerCase().split(/\s+/).filter(Boolean)).filter((w) => w.length);
   if (!sets.length) return () => false;
@@ -514,18 +521,27 @@ async function refreshDeck() {
 // ---------- settings ----------
 function topicBox() {
   const box = h('div', { class: 'topic-box' });
-  const input = h('input', { type: 'text', placeholder: 'Add an interest, e.g. functional mobility', 'aria-label': 'Add an interest', enterkeyhint: 'done', autocapitalize: 'off' });
+  const input = h('input', { type: 'text', placeholder: 'Add a topic, e.g. permaculture', 'aria-label': 'Add a topic', enterkeyhint: 'done', autocapitalize: 'off' });
   const add = () => { const q = input.value.replace(/\s+/g, ' ').trim(); if (!q) return; if (!hasInterest(q)) toggleInterest(q); input.value = ''; paint(); };
   input.onkeydown = (e) => { if (e.key === 'Enter') add(); };
   const count = (q) => { const w = q.toLowerCase().split(/\s+/); return feed.items.filter((it) => { const hay = `${it.title} ${it.excerpt || ''}`.toLowerCase(); return w.every((x) => hay.includes(x)); }).length; };
+  const remove = async (t) => {
+    if (hasInterest(t.q)) toggleInterest(t.q);
+    if (t.src) {
+      let gone = false;
+      try { gone = (await fetch('api/topics?id=' + encodeURIComponent(t.src.id), { method: 'DELETE' })).ok; if (gone) await reloadFeed(); } catch { /* published site: no server */ }
+      if (!gone && follows(t.src.id)) toggleFollow(t.src.id);
+    }
+    paint();
+  };
   const paint = () => {
-    const pinned = sources.filter((s) => s.type === 'topic');
+    const list = myTopics();
     box.replaceChildren(...[
       h('div', { class: 'topic-add' }, input, h('button', { class: 'pill', onclick: add }, 'Add')),
-      ...interests().map((q) => h('div', { class: 'source-row' }, h('span', { class: 'name' }, q), h('span', { class: 'kind' }, `interest · ${count(q)} in feed`),
-        h('button', { class: 'pill', 'aria-label': `Remove ${q}`, onclick: () => { toggleInterest(q); paint(); } }, 'Remove'))),
-      ...pinned.map((s) => h('div', { class: 'source-row' }, h('span', { class: 'name' }, s.name), h('span', { class: 'kind' }, `pinned · ${feed.items.filter((i) => i.sourceId === s.id).length} in feed`), followPill(s.id))),
-      !interests().length && !pinned.length && h('p', { class: 'note', style: 'margin-top:10px' }, 'Nothing yet.'),
+      ...list.map((t) => h('div', { class: 'source-row' }, h('span', { class: 'name' }, t.name),
+        h('span', { class: 'kind' }, `${count(t.q) + (t.src ? feed.items.filter((i) => i.sourceId === t.src.id).length : 0)} in feed`),
+        h('button', { class: 'pill', 'aria-label': `Remove ${t.name}`, onclick: () => remove(t) }, 'Remove'))),
+      !list.length && h('p', { class: 'note', style: 'margin-top:10px' }, 'Nothing yet.'),
     ].filter(Boolean));
   };
   paint();
@@ -560,7 +576,7 @@ function renderSettings() {
   el.replaceChildren(...[
     h('header', {}, h('h1', {}, 'Settings'), h('button', { class: 'done', onclick: () => { el.hidden = true; if (snapshot() !== before) rebuildUnseen(); } }, 'Done')),
     h('h3', {}, 'Your topics'),
-    h('p', { class: 'note' }, 'Interests are saved on this device: cards that mention one come up first. Pinned topics pull in news on that subject with every fetch.'),
+    h('p', { class: 'note' }, 'Subjects you want more of. Cards that mention one come up first.'),
     topicBox(),
     h('h3', {}, 'Daily mix'), h('p', { class: 'note' }, "Changes reshape the cards you haven't reached yet today."),
     ...mixRows, h('div', { class: 'total' }, h('span', {}, 'Total'), totalEl),
@@ -613,20 +629,20 @@ function renderSearch(initial = '') {
   const empty = (big, sub) => results.replaceChildren(h('div', { class: 'empty' }, h('div', { class: 'big' }, big), sub && h('p', { class: 'sub' }, sub)));
 
   async function pin(q, btn) {
-    btn.disabled = true; btn.textContent = 'Pinning…';
+    btn.disabled = true; btn.textContent = 'Adding…';
     try {
       const r = await fetch('api/topics', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ query: q }) });
       const body = await r.json();
-      if (!r.ok) throw new Error(body.error || 'Could not pin');
-      await reloadFeed(); toast('Pinned. New stories arrive with each fetch.'); run();
-    } catch (e) { toast(e.message.includes('JSON') ? 'Pinning needs the local server' : e.message); btn.disabled = false; btn.textContent = 'Pin topic'; }
+      if (!r.ok) throw new Error(body.error || 'Could not add it');
+      await reloadFeed(); toast('Added. New stories on it arrive with each fetch.'); run();
+    } catch (e) { toast(e.message.includes('JSON') ? 'Added on this device only' : e.message); run(); }
   }
   async function unpin(id) {
     try {
       const r = await fetch('api/topics?id=' + encodeURIComponent(id), { method: 'DELETE' });
-      if (!r.ok) throw new Error((await r.json()).error || 'Could not unpin');
-      await reloadFeed(); toast('Unpinned'); run();
-    } catch (e) { toast(e.message.includes('JSON') ? 'Unpinning needs the local server' : e.message); }
+      if (!r.ok) throw new Error((await r.json()).error || 'Could not remove it');
+      await reloadFeed(); toast('Removed'); run();
+    } catch (e) { toast(e.message.includes('JSON') ? 'Removed on this device' : e.message); run(); }
   }
   function run() {
     const q = input.value.replace(/\s+/g, ' ').trim();
@@ -634,17 +650,27 @@ function renderSearch(initial = '') {
     const left = h('span', { class: 'left' }, `${Math.max(1, Math.ceil(searchLeftMs() / 60000))} min of search left today`);
     el._left = left;
     if (!q) {
-      meta.replaceChildren(left, h('span', { class: 'grow' }), ...interests().map((t) => h('button', { class: 'chip', onclick: () => { input.value = t; run(); } }, t)), ...topics().map((t) => h('button', { class: 'chip', onclick: () => { input.value = t.query; run(); } }, t.name)));
-      return empty('Search', topics().length ? 'Type a subject, or tap a pinned topic above.' : 'Type a subject. Pin it to keep new stories on it coming.');
+      meta.replaceChildren(left, h('span', { class: 'grow' }), ...myTopics().map((t) => h('button', { class: 'chip', onclick: () => { input.value = t.q; run(); } }, t.name)));
+      return empty('Search', myTopics().length ? 'Type a subject, or tap one of your topics above.' : 'Type a subject. Add it to keep it coming up.');
     }
     const found = searchItems(q);
     const pinned = topics().find((t) => t.query.toLowerCase() === q.toLowerCase());
-    const pinBtn = pinned ? h('button', { class: 'chip', onclick: () => unpin(pinned.id) }, 'Unpin topic')
-      : canPin !== false && h('button', { class: 'chip go', onclick: (e) => pin(q, e.currentTarget) }, 'Pin topic');
-    const keep = hasInterest(q);
-    const keepBtn = h('button', { class: 'chip' + (keep ? '' : ' go'), onclick: () => { toast(toggleInterest(q) ? 'Added. Matching cards now come up first.' : 'Removed from your interests'); run(); } }, keep ? 'Remove interest' : 'Add interest');
-    meta.replaceChildren(h('span', {}, `${found.length}${found.length === 40 ? '+' : ''} result${found.length === 1 ? '' : 's'}`), h('span', {}, '·'), left, h('span', { class: 'grow' }), keepBtn, pinBtn);
-    if (!found.length) return empty('Nothing on that yet.', pinned ? 'This topic is pinned. Stories appear after the next fetch.' : canPin === false ? 'Your sources have not covered it recently.' : 'Pin the topic to start pulling news on it from across the web.');
+    // One button: Add or Remove. Adding saves the phrase on this device, and on the laptop also starts pulling news on it.
+    const added = hasInterest(q) || (pinned && follows(pinned.id));
+    const addTopic = async (btn) => {
+      if (!hasInterest(q)) toggleInterest(q);
+      if (pinned) { if (!follows(pinned.id)) toggleFollow(pinned.id); toast('Added'); run(); }
+      else if (canPin) await pin(q, btn);
+      else { toast('Added. Matching cards now come up first.'); run(); }
+    };
+    const removeTopic = async () => {
+      if (hasInterest(q)) toggleInterest(q);
+      if (pinned && canPin) await unpin(pinned.id);
+      else { if (pinned && follows(pinned.id)) toggleFollow(pinned.id); toast('Removed'); run(); }
+    };
+    const topicBtn = h('button', { class: 'chip' + (added ? '' : ' go'), onclick: (e) => (added ? removeTopic() : addTopic(e.currentTarget)) }, added ? 'Remove' : 'Add');
+    meta.replaceChildren(h('span', {}, `${found.length}${found.length === 40 ? '+' : ''} result${found.length === 1 ? '' : 's'}`), h('span', {}, '·'), left, h('span', { class: 'grow' }), topicBtn);
+    if (!found.length) return empty('Nothing on that yet.', added ? 'This is one of your topics. Stories appear as your sources cover it.' : canPin === false ? 'Your sources have not covered it recently. Add it and it comes up first when they do.' : 'Add it to start pulling news on it from across the web.');
     const els = found.map((it, i) => card(it, i, found.length));
     results.replaceChildren(...els); results.scrollTop = 0;
     searchWatcher = new IntersectionObserver((entries) => {
@@ -768,7 +794,7 @@ async function boot() {
   blend.oninput = () => { state.blend = blend.value / 100; paintBlend(); };
   blend.onchange = () => {
     save(); rebuildUnseen();
-    toast(state.blend > 0.6 ? 'Mostly your Pit Stop mix coming up' : state.blend < 0.4 ? 'Mostly what you like on Instagram coming up' : 'Half Instagram taste, half Pit Stop coming up');
+    toast(state.blend > 0.6 ? 'Mostly the new you coming up' : state.blend < 0.4 ? 'Mostly the old you coming up' : 'Half old you, half new you coming up');
   };
   $('#search-btn').onclick = () => renderSearch();
   $('#gear').onclick = renderSettings;
