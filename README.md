@@ -45,7 +45,7 @@ In test mode, Settings → Limits has a slider for the daily limit (5 to 90 minu
 
 ## Published site
 
-Live at https://tomhill2026.github.io/pit-stop/ from the public repository `TomHill2026/pit-stop`. `.github/workflows/publish.yml` runs every hour (and on every push): it fetches all sources on GitHub's servers and publishes `public/`. `feed.json` is not stored in the repository; each run starts from the feed that is live.
+Live at https://tomhill2026.github.io/pit-stop/ from the public repository `TomHill2026/pit-stop`. `.github/workflows/publish.yml` runs every 15 minutes (and on every push; GitHub can start scheduled runs a few minutes late): it fetches all sources on GitHub's servers and publishes `public/`. `feed.json` is not stored in the repository; each run starts from the feed that is live.
 
 To change the published app, edit files here, then commit and push. `public/taste.json`, `instagram-rules.json` and `fetch.log` are git-ignored and never uploaded; the Insta slider online uses `instaMix` in `public/config.json`. Pinning topics from inside the app does not work on the published site: add the topic line to `sources.json` and push. GitHub pauses the hourly schedule after 60 days without a push.
 
@@ -102,7 +102,7 @@ The code looks like this:
 
 ## Feed order
 
-Settings → Feed order is a five-step slider from Most relevant to Most recent. At relevant, cards matching your topics and sources you have upvoted come first whatever their age (up to the fetcher's 45-day window). At recent, a card loses half its pull every two days and topics barely matter. The middle is the default. In test mode the refresh button also reloads `feed.json`, so it picks up whatever the last hourly fetch brought in.
+Settings → Feed order is a five-step slider from Most relevant to Most recent. At relevant, cards matching your topics and sources you have upvoted come first whatever their age (up to the fetcher's 45-day window). At recent, a card loses half its pull every two days and topics barely matter. The middle is the default. The refresh button, or pulling down on the first card, reloads `feed.json` (whatever the last fetch brought in) and deals a new set of cards.
 
 ## Mood slider
 

@@ -501,7 +501,7 @@ function startDay() {
   ensureDay();
   locked = false;
   $('#lock').hidden = true; $('#gear').hidden = false; $('#saved-btn').hidden = false; $('#bar').hidden = false;
-  $('#refresh-btn').hidden = !cfg.testMode; $('#timeleft').hidden = false; $('#mood').hidden = false; $('#blend').hidden = !instaMix(); $('#search-btn').hidden = false;
+  $('#refresh-btn').hidden = false; $('#timeleft').hidden = false; $('#mood').hidden = false; $('#blend').hidden = !instaMix(); $('#search-btn').hidden = false;
   paintSavedBtn();
   paintBar();
   if (state.day.usedMs >= allowanceMs()) lock(); else renderFeed();
@@ -524,17 +524,22 @@ function tick() {
   if (state.day.usedMs >= allowanceMs()) { save(); lock(); }
 }
 
-// Test mode only (config.json "testMode": true): deal a whole new deck on demand.
-async function refreshDeck() {
-  if (!cfg.testMode || locked) return;
+// Deal a whole new set of cards on demand, from whatever the fetcher last published.
+let refreshing = false;
+async function refreshDeck() { // the refresh button, or a pull down on the first card
+  if (locked || refreshing) return;
+  refreshing = true; $('#refresh-btn').classList.add('spin');
+  const before = feed.generatedAt;
   feed = await getJSON('feed.json').catch(() => feed); // pick up anything the fetcher has added
+  refreshing = false; $('#refresh-btn').classList.remove('spin');
   sources = feed.sources || []; cats = feed.categories || [];
   const d = state.day;
   d.rev = (d.rev || 0) + 1;
   const deck = buildDeck(`${d.date}#${d.rev}`, cfg.deckSize, true); // repeats allowed where a category has run out
   for (const it of deck) state.seen[it.id] = d.date;
   Object.assign(d, { deck, pos: 0, max: 0, size: deck.length, exhausted: false });
-  save(); renderFeed(); toast('New deck');
+  save(); renderFeed();
+  toast(feed.generatedAt !== before ? 'New cards, with fresh stories just in' : `New cards · stories last fetched ${ago(feed.generatedAt)}`);
 }
 
 // ---------- settings ----------
@@ -696,7 +701,7 @@ function renderSettings() {
     h('h3', {}, 'Limits'),
     h('p', { class: 'limits' }, cfg.endless ? 'No card limit' : `${cfg.deckSize} cards a day`, h('br'), limitText = h('span', {}, `${allowanceMin()} minutes a day`)),
     cfg.testMode && limitSlider(),
-    cfg.testMode && h('p', { class: 'note', style: 'margin-top:10px;color:var(--accent)' }, 'Test mode is on: the refresh button deals a new deck and the timer can be reset. Turn it off in config.json.'),
+    cfg.testMode && h('p', { class: 'note', style: 'margin-top:10px;color:var(--accent)' }, 'Test mode is on: you can change the daily limit and reset the timer. Turn it off in config.json.'),
     cfg.testMode && h('button', { class: 'pill', style: 'margin-top:12px', onclick: () => { el.hidden = true; resetTimer(); } }, 'Reset timer'),
     h('p', { class: 'note', style: 'margin-top:10px' }, `${cfg.testMode ? 'With test mode off, the limit is fixed and the reset button goes away.' : "These can't be changed here."}${feed.generatedAt ? ' Feed updated ' + ago(feed.generatedAt) + '.' : ''}`)].filter(Boolean));
   el.scrollTop = 0; el.hidden = false;
@@ -909,7 +914,22 @@ async function boot() {
   $('#gear').onclick = renderSettings;
   $('#saved-btn').onclick = renderSaved;
   $('#refresh-btn').onclick = refreshDeck;
-  $('#refresh-btn').hidden = !cfg.testMode;
+  $('#refresh-btn').hidden = locked;
+  { // pull down on the first card to refresh
+    const feedEl = $('#feed'), pull = $('#pull');
+    let y0 = null, dy = 0;
+    feedEl.addEventListener('touchstart', (e) => { y0 = feedEl.scrollTop <= 0 && e.touches.length === 1 ? e.touches[0].clientY : null; dy = 0; }, { passive: true });
+    feedEl.addEventListener('touchmove', (e) => {
+      if (y0 === null) return;
+      dy = e.touches[0].clientY - y0;
+      if (dy <= 0 || feedEl.scrollTop > 0) { pull.classList.remove('show'); return; }
+      pull.classList.add('show'); pull.classList.toggle('ready', dy > 110);
+      pull.textContent = dy > 110 ? 'Release for new cards' : 'Pull for new cards';
+      pull.style.transform = `translate(-50%, ${Math.min(60, dy / 3)}px)`;
+    }, { passive: true });
+    const end = () => { if (y0 !== null && dy > 110 && feedEl.scrollTop <= 0) refreshDeck(); y0 = null; pull.classList.remove('show', 'ready'); pull.style.transform = ''; };
+    feedEl.addEventListener('touchend', end); feedEl.addEventListener('touchcancel', end);
+  }
   const feedEl = $('#feed');
   addEventListener('keydown', (e) => { // laptop convenience
     if (locked || !$('#settings').hidden || !$('#story').hidden || !$('#search').hidden || !['ArrowDown', 'ArrowUp', ' '].includes(e.key) || e.target.matches('input')) return;

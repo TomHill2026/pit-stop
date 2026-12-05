@@ -1,10 +1,10 @@
-# Every hour: pull fresh items into feed.json and publish public/ to GitHub Pages.
+# Every 15 minutes: pull fresh items into feed.json and publish public/ to GitHub Pages.
 name: Refresh feed and publish
 on:
   push:
     branches: [main]
   schedule:
-    - cron: '17 * * * *'
+    - cron: '7,22,37,52 * * * *'
   workflow_dispatch:
 permissions:
   contents: read

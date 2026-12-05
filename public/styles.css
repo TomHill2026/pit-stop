@@ -234,3 +234,9 @@ input[type="range"]::-moz-range-thumb { width: 16px; height: 16px; border: 0; bo
 .topic-add input:focus { border-color: rgba(255, 255, 255, 0.3); }
 .topic-box textarea { width: 100%; padding: 12px 14px; border-radius: 12px; border: 1px solid var(--line); background: var(--surface); color: var(--text); font: 13px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; outline: none; resize: vertical; }
 .topic-box textarea:focus { border-color: rgba(255, 255, 255, 0.3); }
+html, body, #feed { overscroll-behavior-y: contain; } /* our own pull-to-refresh, not the browser's page reload */
+#pull { position: absolute; z-index: 30; left: 50%; top: calc(var(--bar-base) + env(safe-area-inset-top) + 112px); transform: translate(-50%, 0); padding: 8px 16px; border-radius: 18px; background: var(--surface); border: 1px solid var(--line); color: var(--dim); font-size: 13px; font-weight: 600; opacity: 0; pointer-events: none; transition: opacity 0.15s; white-space: nowrap; }
+#pull.show { opacity: 1; }
+#pull.ready { color: var(--text); border-color: rgba(255, 255, 255, 0.35); }
+@keyframes spin { to { transform: rotate(360deg); } }
+#refresh-btn.spin svg { animation: spin 0.7s linear infinite; }
